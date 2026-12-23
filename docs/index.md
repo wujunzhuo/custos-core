@@ -11,7 +11,7 @@ These guides describe the standalone Custos Core service: one space, one YAML co
 
 ## Service origin and credentials
 
-Infer the service origin from the guide URL or the deployment specified by the user. When `auth_token` is configured, requests to `/mcp` and session-file routes require `Authorization: Bearer <token>`; `/docs` is public. Do not print or commit the token.
+Infer the service origin from the guide URL or the deployment specified by the user. When `auth_token` or `service_token` is configured, requests to `/mcp` and session-file routes require `Authorization: Bearer <token>`; `/docs` is public. With `service_token`, requests also carry the fixed `x-custos-on-behalf-of` header with the end-user subject. Do not print or commit tokens.
 
 ## Verification and stop conditions
 

@@ -1,10 +1,15 @@
-# Standalone Custos Core configuration (no database, single semantic space).
+# Standalone Custos Core configuration (no database, one space).
 # Copy to config.yaml and adjust; env var CUSTOS_CONFIG can point elsewhere.
 
 skill_space_id: custos_team
 skills_dir: skills
-# Optional bearer token; when omitted, bind to loopback and leave unauthenticated.
+# Local mode: an optional shared bearer token with a fixed local principal.
 # auth_token: change-me
+# Per-subject mode: a static service token plus the fixed
+# `x-custos-on-behalf-of` header carrying the end-user subject. When set,
+# service_token takes precedence over auth_token.
+# service_token: change-me
+# service_key_id: local
 
 server:
   bind: "127.0.0.1:9070"
@@ -38,8 +43,8 @@ logging:
   format: "pretty"
 
 # Server-side Skill env injected into every execution (only for that run).
-# Secrets stay here or in the shim's encrypted env table, never in client Skills;
-# sandboxed stdout/stderr and audit logs are redacted for these values.
+# Secrets stay here, never in client Skills; sandboxed stdout/stderr and
+# audit logs are redacted for these values.
 env:
   DEMO_API_TOKEN: "replace-with-a-local-dev-token"
 

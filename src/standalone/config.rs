@@ -19,9 +19,16 @@ pub struct StandaloneConfig {
     pub skills_dir: PathBuf,
     /// Plain environment values injected into every sandbox execution.
     pub env: HashMap<String, String>,
-    /// Optional shared bearer token. When unset, the service is expected to
-    /// bind to loopback and is unauthenticated.
+    /// Optional shared bearer token for local single-principal mode. When
+    /// unset, the service is expected to bind to loopback and is
+    /// unauthenticated.
     pub auth_token: Option<String>,
+    /// Optional static service token. When set, requests must present this
+    /// bearer token together with the fixed `x-custos-on-behalf-of` header to
+    /// derive a per-subject principal.
+    pub service_token: Option<String>,
+    /// Stable key id included in per-subject principal derivation.
+    pub service_key_id: String,
     /// Optional sandbox runtime overrides.
     pub profile: SandboxOverrides,
     #[serde(flatten)]
@@ -35,6 +42,8 @@ impl Default for StandaloneConfig {
             skills_dir: PathBuf::from("skills"),
             env: HashMap::new(),
             auth_token: None,
+            service_token: None,
+            service_key_id: "local".into(),
             profile: SandboxOverrides::default(),
             core: CoreConfig::default(),
         }
@@ -61,6 +70,23 @@ impl StandaloneConfig {
 
     pub fn validate(&self) -> Result<()> {
         self.core.validate()?;
+        if self
+            .service_token
+            .as_deref()
+            .is_some_and(|token| token.trim().is_empty())
+        {
+            return Err(AppError::BadRequest(
+                "service_token must not be empty when set".into(),
+            ));
+        }
+        if self.service_key_id.trim().is_empty()
+            || self.service_key_id.len() > 128
+            || self.service_key_id.chars().any(char::is_control)
+        {
+            return Err(AppError::BadRequest(
+                "service_key_id must be a safe non-empty identifier".into(),
+            ));
+        }
         if self.skill_space_id.trim().is_empty()
             || self.skill_space_id.len() > 128
             || self.skill_space_id.contains('/')

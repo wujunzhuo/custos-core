@@ -16,7 +16,7 @@ Read this first. These are contracts and state machines, not a script library.
 ## Resolve service URL and credential
 
 1. Use the deployment origin specified by the user or inferred from the guide URL.
-2. If `auth_token` is configured, send `Authorization: Bearer <token>`. Never try another credential type on 401.
+2. If `auth_token` is configured, send `Authorization: Bearer <token>`. If `service_token` is configured, send `Authorization: Bearer <service_token>` plus the fixed `x-custos-on-behalf-of` header carrying the end-user subject; the principal id is derived from `(space, service_key_id, subject)`. Never try another credential type on 401.
 3. Space path segments in `/mcp/{space_id}` and `/api/space/{space_id}/...` must equal the configured `skill_space_id`.
 
 ## Verification
@@ -31,7 +31,7 @@ Read this first. These are contracts and state machines, not a script library.
 Stop and ask when:
 
 - the deployment origin or token is unclear;
-- a 401 persists after checking `auth_token`;
+- a 401 persists after checking `auth_token` / `service_token` and the on-behalf-of header;
 - a Skill requires a secret that is not configured in server `env`;
 - a request would place credentials in a Skill file, prompt or client config;
 - verification fails.

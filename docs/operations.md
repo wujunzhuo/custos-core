@@ -10,7 +10,8 @@ One YAML config file (`config.yaml`, or the path from `CUSTOS_CONFIG`) holds:
 |---|---|
 | `skill_space_id` | Single space scope injected into `CUSTOS_CONTEXT.space` and used for cache/session-file directories |
 | `skills_dir` | Directory of `skills/<skill_id>/skill.yaml` + `resources/` |
-| `auth_token` | Optional bearer token for `/mcp` and session-file routes; `/docs` is public |
+| `auth_token` | Optional shared bearer token for local mode with a fixed principal; `/docs` is public |
+| `service_token`, `service_key_id` | Static service token with the fixed `x-custos-on-behalf-of` header for per-subject principals; takes precedence over `auth_token` |
 | `env` | Server-side Skill env values injected into each execution only |
 | `profile` | Optional `cpus`, `memory_mib`, `timeout_secs` overrides |
 | `server`, `sandbox`, `storage`, `logging` | Listener, sandbox limits/lifecycle, local blobs and tracing |

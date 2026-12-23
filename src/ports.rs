@@ -61,7 +61,7 @@ pub struct ResourceMeta {
 }
 
 /// One redacted audit record emitted after every `run_code` call.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct NewSandboxLog {
     pub skill_space_id: String,
     pub principal_id: String,

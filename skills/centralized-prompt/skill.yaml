@@ -1,0 +1,20 @@
+skill_id: centralized-prompt
+name: Centralized Prompt Demo
+description: Demonstrates centrally managed Skill prompts and output schemas served by Custos. Use when asked to summarize or restate a short note in a fixed format.
+system_prompt_snippet: "You are following a prompt managed centrally by the Skill service. Always produce a concise summary with a title and three bullet points, using the caller's language. Do not invent facts or ask for credentials."
+outline:
+  - title: Read the managed instructions
+    guidance: "The system prompt and output schema come from this Skill definition, not from the client."
+  - title: Produce the summary
+    guidance: "Return only the structured result matching output_schema."
+output_schema:
+  type: object
+  properties:
+    title:
+      type: string
+    bullets:
+      type: array
+      items:
+        type: string
+  required: [title, bullets]
+required_env_var: []

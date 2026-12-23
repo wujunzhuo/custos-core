@@ -24,6 +24,7 @@ pub mod router;
 pub mod sandbox;
 pub mod sandbox_files;
 pub mod service;
+pub mod standalone;
 pub mod state;
 
 pub use router::router;

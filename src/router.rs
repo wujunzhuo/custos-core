@@ -20,7 +20,9 @@ use crate::sandbox::SandboxKey;
 use crate::sandbox_files::FILE_NOTICE;
 use crate::state::CoreState;
 
-pub fn router(state: CoreState) -> Router {
+/// Core routes parameterized by `CoreState`; hosts can add their own layers
+/// and state conversions before calling `.with_state(core_state)`.
+pub fn routes() -> Router<CoreState> {
     Router::new()
         .route("/mcp", post(mcp_handler))
         .route("/mcp/{space_id}", post(mcp_handler_with_space))
@@ -28,8 +30,12 @@ pub fn router(state: CoreState) -> Router {
             "/api/space/{space_id}/sandbox/{sandbox_id}/file",
             post(upload_sandbox_file).get(get_sandbox_file),
         )
-        .with_state(state)
-        .merge(docs::router())
+        .merge(docs::router().with_state(()))
+}
+
+/// Convenience router with `CoreState` already supplied.
+pub fn router(state: CoreState) -> Router {
+    routes().with_state(state)
 }
 
 fn sandbox_file_key(

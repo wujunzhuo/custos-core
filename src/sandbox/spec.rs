@@ -21,7 +21,8 @@ pub enum NetworkDefaultEgress {
 
 /// Per-profile overrides. Every field is optional; unspecified fields come
 /// from the platform defaults. The image is fixed platform-wide.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct SandboxOverrides {
     pub cpus: Option<i64>,
     pub memory_mib: Option<i64>,

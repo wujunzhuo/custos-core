@@ -553,7 +553,7 @@ async fn call_tool(
                 }
                 Err(err) => tool_error(&err.client_message()),
             },
-            Ok(None) => tool_error("skill not found"),
+            Ok(None) => tool_error(crate::error::NOT_FOUND),
             Err(err) => tool_error(&err.client_message()),
         },
         "get_space_version" => match state.catalog.version(&client.skill_space_id).await {
@@ -775,7 +775,7 @@ async fn read_resource_tool(
         .await
     {
         Ok(Some(_)) => {}
-        Ok(None) => return tool_error("skill not found"),
+        Ok(None) => return tool_error(crate::error::NOT_FOUND),
         Err(err) => return tool_error(&err.client_message()),
     }
     let resources = match state
@@ -787,7 +787,7 @@ async fn read_resource_tool(
         Err(err) => return tool_error(&err.client_message()),
     };
     let Some(meta) = resources.iter().find(|item| item.name == name) else {
-        return tool_error("resource not found");
+        return tool_error(crate::error::NOT_FOUND);
     };
     let bytes = match state.blob.get(&meta.blob_key).await {
         Ok(Some(bytes)) => bytes,

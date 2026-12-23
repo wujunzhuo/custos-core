@@ -30,12 +30,13 @@ pub fn routes() -> Router<CoreState> {
             "/api/space/{space_id}/sandbox/{sandbox_id}/file",
             post(upload_sandbox_file).get(get_sandbox_file),
         )
-        .merge(docs::router().with_state(()))
 }
 
-/// Convenience router with `CoreState` already supplied.
+/// Convenience router with `CoreState` and core docs already supplied.
 pub fn router(state: CoreState) -> Router {
-    routes().with_state(state)
+    routes()
+        .with_state(state)
+        .merge(docs::router().with_state(()))
 }
 
 fn sandbox_file_key(

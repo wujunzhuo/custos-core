@@ -7,11 +7,9 @@ use axum::routing::get;
 
 const INDEX: &str = include_str!("../docs/index.md");
 const CONVENTIONS: &str = include_str!("../docs/conventions.md");
-const ROOT: &str = include_str!("../docs/root.md");
-const ADMIN: &str = include_str!("../docs/admin.md");
 const SKILL_AUTHORING: &str = include_str!("../docs/skill-authoring.md");
 const CONSUMER: &str = include_str!("../docs/consumer.md");
-const INTEGRATION: &str = include_str!("../docs/integration.md");
+const OPERATIONS: &str = include_str!("../docs/operations.md");
 
 pub fn router() -> Router {
     Router::new()
@@ -19,11 +17,9 @@ pub fn router() -> Router {
         .route("/docs/", get(index))
         .route("/docs/index.md", get(index))
         .route("/docs/conventions.md", get(conventions))
-        .route("/docs/root.md", get(root))
-        .route("/docs/admin.md", get(admin))
         .route("/docs/skill-authoring.md", get(skill_authoring))
         .route("/docs/consumer.md", get(consumer))
-        .route("/docs/integration.md", get(integration))
+        .route("/docs/operations.md", get(operations))
 }
 
 fn markdown_document(content: &'static str) -> Response {
@@ -40,20 +36,14 @@ async fn index() -> Response {
 async fn conventions() -> Response {
     markdown_document(CONVENTIONS)
 }
-async fn root() -> Response {
-    markdown_document(ROOT)
-}
-async fn admin() -> Response {
-    markdown_document(ADMIN)
-}
 async fn skill_authoring() -> Response {
     markdown_document(SKILL_AUTHORING)
 }
 async fn consumer() -> Response {
     markdown_document(CONSUMER)
 }
-async fn integration() -> Response {
-    markdown_document(INTEGRATION)
+async fn operations() -> Response {
+    markdown_document(OPERATIONS)
 }
 
 #[cfg(test)]
@@ -67,10 +57,11 @@ mod tests {
     #[tokio::test]
     async fn docs_routes_serve_markdown() {
         for (path, marker) in [
-            ("/docs", "# Custos"),
-            ("/docs/conventions.md", "# "),
-            ("/docs/consumer.md", "# "),
-            ("/docs/integration.md", "# "),
+            ("/docs", "# Custos Core Agent Guides"),
+            ("/docs/conventions.md", "# Conventions"),
+            ("/docs/skill-authoring.md", "# Skill Authoring Guide"),
+            ("/docs/consumer.md", "# Consumer Guide"),
+            ("/docs/operations.md", "# Operations Guide"),
         ] {
             let response = router()
                 .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())

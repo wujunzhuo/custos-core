@@ -12,8 +12,8 @@ use crate::sandbox::SandboxOverrides;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct StandaloneConfig {
-    /// Semantic single-space scope injected into `CUSTOS_CONTEXT.space` and
-    /// used for cache/session-file directories. Not a UUID or account id.
+    /// Space scope injected into `CUSTOS_CONTEXT.space` and used for
+    /// cache/session-file directories.
     pub skill_space_id: String,
     /// Directory of `skills/<id>/skill.yaml` + `resources/`.
     pub skills_dir: PathBuf,

@@ -1,6 +1,5 @@
-//! Data and audit ports implemented by the host (closed-source shim or an
-//! open-source single-tenant deployment). The core never touches a database,
-//! key store or multi-tenant account system directly.
+//! Data and audit ports implemented by the host. The core never touches a
+//! database, key store or account system directly.
 
 use std::collections::HashMap;
 

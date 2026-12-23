@@ -63,11 +63,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let core = CoreState::with_microsandbox(config.core.clone(), catalog, env, audit, blob);
     spawn_reaper(core.clone());
 
-    let app = Router::new().merge(
-        router::routes()
-            .with_state(core)
-            .layer(from_fn_with_state(config.clone(), inject_local_principal)),
-    );
+    let app = Router::new()
+        .merge(custos_core::docs::router().with_state(()))
+        .merge(
+            router::routes()
+                .with_state(core)
+                .layer(from_fn_with_state(config.clone(), inject_local_principal)),
+        );
     let listener = tokio::net::TcpListener::bind(config.core.server.bind).await?;
     tracing::info!(
         bind = %config.core.server.bind,

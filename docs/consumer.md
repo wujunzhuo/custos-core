@@ -10,7 +10,7 @@ Read [Conventions](conventions.md) first. This guide covers MCP tools and sessio
 | `list_skills` | Returns `skill_id`, `name`, `description`, `updated_at` for published Skills |
 | `get_skill_info` | Returns prompt, outline, output schema, `required_env_var`, static resource metadata and `updated_at` |
 | `read_skill_resource` | Reads one static resource by `name`, optionally mirroring it into the sandbox `$HOME/resources/<skill_id>/...` |
-| `run_code` | Runs a self-contained Bash script; omitting `session_id` creates a temporary memory session with a fixed 2h sliding lifetime, while caller-supplied session IDs use a persistent sandbox (default 6h sliding, optional `ttl_seconds` 1s–7d) |
+| `run_code` | Runs a self-contained Bash script; omitting `session_id` creates a temporary memory session with a fixed 2h sliding lifetime. Supplying a caller-chosen id on the first call creates a persistent sandbox (default 6h sliding, optional `ttl_seconds` 1s–7d); reusing a generated memory-session id does not promote it |
 | `read_sandbox_file` | Reads a generated file by path relative to sandbox `$HOME` (UTF-8 text or base64) |
 | `delete_session_sandbox` | Deletes the sandbox on explicit user request to reset the environment; session files are kept |
 

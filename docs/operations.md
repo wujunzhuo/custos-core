@@ -1,6 +1,6 @@
 # Operations Guide
 
-Read [Conventions](conventions.md) first. This guide describes configuration, dynamic loading, env injection, audit and lifecycle of the standalone service.
+Read [Conventions](conventions.md) first. This guide describes configuration, dynamic loading, env injection, operational tracing and lifecycle of the standalone service.
 
 ## Configuration
 

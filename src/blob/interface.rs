@@ -12,6 +12,21 @@ use crate::error::{AppError, Result};
 pub trait BlobStore: Send + Sync {
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<()>;
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>>;
+    /// Fetch one blob subject to a byte limit. Implementations should inspect
+    /// metadata before downloading/allocating the entire object and verify the
+    /// returned length. The compatibility fallback checks after `get`; storage
+    /// backends should override it to enforce the bound before allocation.
+    async fn get_limited(&self, key: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.get(key).await? else {
+            return Ok(None);
+        };
+        if bytes.len() > max_bytes {
+            return Err(AppError::BadRequest(format!(
+                "resource exceeds the {max_bytes} byte limit"
+            )));
+        }
+        Ok(Some(bytes))
+    }
     async fn delete(&self, key: &str) -> Result<()>;
 }
 

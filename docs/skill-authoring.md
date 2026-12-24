@@ -25,7 +25,7 @@ Unknown fields are rejected. Static resource names are relative POSIX paths with
 
 ## Remote Skill env
 
-Private keys do not belong in `skill.yaml`, prompts, static resources or client code. Declare the name in `required_env_var` and set the value in the server configuration `env` section. Custos injects configured env values into each execution only and redacts them best-effort from stdout, stderr and audit logs. Scripts must not print or persist these values.
+Private keys do not belong in `skill.yaml`, prompts, static resources or client code. Declare the name in `required_env_var` and set the value in the server configuration `env` section. Custos injects configured env values into each execution only and redacts them best-effort from stdout, stderr and file reads. Standalone mode does not persist execution audits. Scripts must not print or persist these values.
 
 ## Review and publication
 

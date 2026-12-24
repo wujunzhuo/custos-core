@@ -3,22 +3,30 @@
 //! are reclaimed by an inactivity TTL plus per-principal/space byte caps.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 
 use crate::blob::validate_filename;
 use crate::config::{
     DEFAULT_FILE_TTL_SECS, MAX_FILE_TTL_SECS, MAX_SANDBOX_FILE_BYTES, MAX_SANDBOX_FILE_COUNT,
+    MEMORY_SESSION_FILE_TTL_SECS, MIN_FILE_TTL_SECS,
 };
 use crate::error::{AppError, Result};
 use crate::sandbox::SandboxKey;
 
 const TTL_FILE: &str = ".ttl";
 const ACTIVE_FILE: &str = ".active";
+const MEMORY_SESSION_FILE: &str = ".memory-session";
 const UPLOADS_DIR: &str = "uploads";
 const OUTPUTS_DIR: &str = "outputs";
+
+type SessionUsage = (PathBuf, usize, DateTime<Utc>);
+type PrincipalSessionGroups = std::collections::BTreeMap<(PathBuf, PathBuf), Vec<SessionUsage>>;
+type SpaceSessionGroups = std::collections::BTreeMap<PathBuf, Vec<SessionUsage>>;
 
 /// Shown to agents and clients: session files are temporary, never durable storage.
 pub const FILE_NOTICE: &str = "Session files are temporary and may be automatically deleted after inactivity; download and back up important files.";
@@ -46,6 +54,9 @@ pub struct SandboxFiles {
     root: PathBuf,
     max_bytes_per_principal: usize,
     max_bytes_per_space: usize,
+    /// Serializes upload quota checks and commits so parallel uploads cannot
+    /// all pass against the same stale space usage snapshot.
+    write_locks: Arc<StdMutex<std::collections::HashMap<String, Weak<Mutex<()>>>>>,
 }
 
 impl SandboxFiles {
@@ -54,7 +65,22 @@ impl SandboxFiles {
             root,
             max_bytes_per_principal,
             max_bytes_per_space,
+            write_locks: Arc::new(StdMutex::new(std::collections::HashMap::new())),
         }
+    }
+
+    fn write_lock(&self, space_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .write_locks
+            .lock()
+            .expect("session file lock map poisoned");
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(space_id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(space_id.to_string(), Arc::downgrade(&lock));
+        lock
     }
 
     fn hash(value: &str) -> String {
@@ -71,17 +97,27 @@ impl SandboxFiles {
     }
 
     /// Creates the bind-mount directories and initializes the TTL/activity
-    /// markers. `ttl_secs`, when provided, overrides the session's TTL file.
+    /// markers. `ttl_secs`, when provided, overrides the TTL for persistent
+    /// sessions; memory-session TTLs are fixed and cannot be overridden.
     pub async fn prepare(&self, key: &SandboxKey, ttl_secs: Option<u64>) -> Result<SessionPaths> {
-        let ttl = ttl_secs.unwrap_or(DEFAULT_FILE_TTL_SECS);
-        if !(1..=MAX_FILE_TTL_SECS).contains(&ttl) {
-            return Err(AppError::BadRequest(format!(
-                "file ttl_seconds must be between 1 and {MAX_FILE_TTL_SECS}"
-            )));
+        let paths = self.ensure_dirs(key).await?;
+        let is_memory_session = tokio::fs::metadata(paths.session_dir.join(MEMORY_SESSION_FILE))
+            .await
+            .is_ok();
+        if is_memory_session && ttl_secs.is_some() {
+            return Err(AppError::BadRequest(
+                "file TTL is fixed at 2 hours for memory sessions".into(),
+            ));
         }
-        let paths = self.paths(key);
-        for dir in [&paths.session_dir, &paths.uploads_dir, &paths.outputs_dir] {
-            create_world_writable_dir(dir).await?;
+        let ttl = if is_memory_session {
+            MEMORY_SESSION_FILE_TTL_SECS
+        } else {
+            ttl_secs.unwrap_or(DEFAULT_FILE_TTL_SECS)
+        };
+        if !(MIN_FILE_TTL_SECS..=MAX_FILE_TTL_SECS).contains(&ttl) {
+            return Err(AppError::BadRequest(format!(
+                "file ttl_seconds must be between {MIN_FILE_TTL_SECS} and {MAX_FILE_TTL_SECS}"
+            )));
         }
         let ttl_path = paths.session_dir.join(TTL_FILE);
         if ttl_secs.is_some() || tokio::fs::metadata(&ttl_path).await.is_err() {
@@ -90,6 +126,60 @@ impl SandboxFiles {
                 .map_err(|err| AppError::internal(format!("failed to write file TTL: {err}")))?;
         }
         self.touch_marker(&paths.session_dir).await?;
+        Ok(paths)
+    }
+
+    /// Initializes file retention for a newly executed sandbox session. A
+    /// server-generated memory session gets its fixed 2-hour TTL; a caller-
+    /// supplied session gets the normal 72-hour default. Existing session file
+    /// metadata is preserved across sandbox recreation.
+    pub async fn prepare_for_execution(
+        &self,
+        key: &SandboxKey,
+        memory_session: bool,
+    ) -> Result<SessionPaths> {
+        let paths = self.ensure_dirs(key).await?;
+        let ttl_path = paths.session_dir.join(TTL_FILE);
+        if tokio::fs::metadata(&ttl_path).await.is_err() {
+            let has_memory_marker =
+                tokio::fs::metadata(paths.session_dir.join(MEMORY_SESSION_FILE))
+                    .await
+                    .is_ok();
+            let is_memory_session = memory_session || has_memory_marker;
+            let ttl = if is_memory_session {
+                MEMORY_SESSION_FILE_TTL_SECS
+            } else {
+                DEFAULT_FILE_TTL_SECS
+            };
+            if is_memory_session {
+                tokio::fs::write(paths.session_dir.join(MEMORY_SESSION_FILE), b"memory")
+                    .await
+                    .map_err(|err| {
+                        AppError::internal(format!("failed to mark memory session: {err}"))
+                    })?;
+            }
+            tokio::fs::write(&ttl_path, ttl.to_string())
+                .await
+                .map_err(|err| AppError::internal(format!("failed to write file TTL: {err}")))?;
+        }
+        self.touch_marker(&paths.session_dir).await?;
+        Ok(paths)
+    }
+
+    /// Returns whether this session's lease was initialized as a memory
+    /// session. The marker survives sandbox recreation and keeps repeated calls
+    /// using the returned id on the same fixed two-hour policy.
+    pub async fn is_memory_session(&self, key: &SandboxKey) -> bool {
+        tokio::fs::metadata(self.session_dir(key).join(MEMORY_SESSION_FILE))
+            .await
+            .is_ok()
+    }
+
+    async fn ensure_dirs(&self, key: &SandboxKey) -> Result<SessionPaths> {
+        let paths = self.paths(key);
+        for dir in [&paths.session_dir, &paths.uploads_dir, &paths.outputs_dir] {
+            create_world_writable_dir(dir).await?;
+        }
         Ok(paths)
     }
 
@@ -104,9 +194,31 @@ impl SandboxFiles {
 
     /// Refreshes the `.active` marker's mtime without rewriting the TTL file.
     pub async fn touch(&self, key: &SandboxKey) {
-        let session_dir = self.session_dir(key);
-        if let Err(err) = self.touch_marker(&session_dir).await {
+        if let Err(err) = self.touch_checked(key).await {
             tracing::warn!(error = %err, "failed to refresh session file activity");
+        }
+    }
+
+    /// Refreshes the file activity marker and returns filesystem errors to
+    /// callers that must guarantee a sliding lease was actually renewed.
+    pub async fn touch_checked(&self, key: &SandboxKey) -> Result<()> {
+        let session_dir = self.session_dir(key);
+        self.touch_marker(&session_dir).await
+    }
+
+    /// Refreshes an existing session directory without creating one for a
+    /// listing request that has never uploaded or generated files.
+    pub async fn touch_if_exists(&self, key: &SandboxKey) -> Result<bool> {
+        let session_dir = self.session_dir(key);
+        match tokio::fs::metadata(&session_dir).await {
+            Ok(_) => {
+                self.touch_marker(&session_dir).await?;
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(AppError::internal(format!(
+                "failed to inspect session directory: {err}"
+            ))),
         }
     }
 
@@ -166,6 +278,7 @@ impl SandboxFiles {
         bytes: &[u8],
         ttl_secs: Option<u64>,
     ) -> Result<SandboxFileInfo> {
+        let _write_guard = self.write_lock(&key.skill_space_id).lock_owned().await;
         validate_filename(name)?;
         if bytes.len() > MAX_SANDBOX_FILE_BYTES {
             return Err(AppError::BadRequest(format!(
@@ -182,11 +295,21 @@ impl SandboxFiles {
                 "session file count limit ({MAX_SANDBOX_FILE_COUNT}) reached"
             )));
         }
-        let current_bytes: usize = existing.iter().map(|file| file.size as usize).sum();
-        let principal_bytes = self.principal_bytes(&paths.uploads_dir).await + current_bytes;
-        let space_bytes = self.space_bytes(&paths.uploads_dir).await + current_bytes;
-        if principal_bytes + bytes.len() > self.max_bytes_per_principal
-            || space_bytes + bytes.len() > self.max_bytes_per_space
+        let replaced_bytes = existing
+            .iter()
+            .find(|file| file.path == format!("{UPLOADS_DIR}/{name}"))
+            .map_or(0, |file| file.size as usize);
+        let principal_bytes = self
+            .principal_bytes(&paths.uploads_dir)
+            .await
+            .saturating_sub(replaced_bytes)
+            .saturating_add(bytes.len());
+        let space_bytes = self
+            .space_bytes(&paths.uploads_dir)
+            .await
+            .saturating_sub(replaced_bytes)
+            .saturating_add(bytes.len());
+        if principal_bytes > self.max_bytes_per_principal || space_bytes > self.max_bytes_per_space
         {
             return Err(AppError::BadRequest(
                 "session file storage limit reached".into(),
@@ -331,10 +454,7 @@ impl SandboxFiles {
     }
 
     async fn enforce_byte_caps(&self) -> Result<usize> {
-        let mut groups: std::collections::BTreeMap<
-            (PathBuf, PathBuf),
-            Vec<(PathBuf, usize, DateTime<Utc>)>,
-        > = std::collections::BTreeMap::new();
+        let mut groups = PrincipalSessionGroups::new();
         for space in read_dirs(&self.root).await {
             for principal in read_dirs(&space).await {
                 for session in read_dirs(&principal).await {
@@ -353,10 +473,7 @@ impl SandboxFiles {
         for items in groups.values() {
             collect_over_cap(items, self.max_bytes_per_principal, &mut victims);
         }
-        let mut by_space: std::collections::BTreeMap<
-            PathBuf,
-            Vec<(PathBuf, usize, DateTime<Utc>)>,
-        > = std::collections::BTreeMap::new();
+        let mut by_space = SpaceSessionGroups::new();
         for items in groups.into_values() {
             for item in items {
                 let space = item
@@ -385,7 +502,11 @@ impl SandboxFiles {
             .parent()
             .and_then(Path::parent)
             .expect("uploads dir has a principal grandparent");
-        dir_bytes(dir).await
+        let mut total = 0usize;
+        for session in read_dirs(dir).await {
+            total = total.saturating_add(dir_bytes(&session).await);
+        }
+        total
     }
 
     async fn space_bytes(&self, uploads_dir: &Path) -> usize {
@@ -394,7 +515,13 @@ impl SandboxFiles {
             .and_then(Path::parent)
             .and_then(Path::parent)
             .expect("uploads dir has a space great-grandparent");
-        dir_bytes(dir).await
+        let mut total = 0usize;
+        for principal in read_dirs(dir).await {
+            for session in read_dirs(&principal).await {
+                total = total.saturating_add(dir_bytes(&session).await);
+            }
+        }
+        total
     }
 }
 
@@ -434,17 +561,29 @@ fn collect_over_cap(
 }
 
 async fn dir_bytes(dir: &Path) -> usize {
-    let mut total = 0;
+    let mut total = 0usize;
     for sub in [UPLOADS_DIR, OUTPUTS_DIR] {
-        let Ok(mut entries) = tokio::fs::read_dir(dir.join(sub)).await else {
+        total = total.saturating_add(tree_bytes(&dir.join(sub)).await);
+    }
+    total
+}
+
+/// Counts files recursively while refusing to follow symlinks out of a
+/// session's uploads/outputs tree.
+async fn tree_bytes(dir: &Path) -> usize {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return 0;
+    };
+    let mut total = 0usize;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
             continue;
         };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            if let Ok(meta) = entry.metadata().await
-                && meta.is_file()
-            {
-                total += meta.len() as usize;
-            }
+        if meta.is_file() {
+            total = total.saturating_add(meta.len() as usize);
+        } else if meta.is_dir() {
+            total = total.saturating_add(Box::pin(tree_bytes(&path)).await);
         }
     }
     total
@@ -486,6 +625,30 @@ async fn prune_if_empty(path: Option<PathBuf>) {
     }
 }
 
+fn mime_for(name: &str) -> String {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("doc") => "application/msword",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("txt") | Some("md") | Some("csv") => "text/plain; charset=utf-8",
+        Some("json") => "application/json",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,7 +671,7 @@ mod tests {
         let files = store(dir.path());
         let key = key();
         let info = files
-            .write_upload(&key, "演示文稿.pptx", b"ppt-bytes", Some(120))
+            .write_upload(&key, "演示文稿.pptx", b"ppt-bytes", Some(3600))
             .await
             .unwrap();
         assert_eq!(info.path, "uploads/演示文稿.pptx");
@@ -530,9 +693,57 @@ mod tests {
             std::fs::read_to_string(files.session_dir(&key).join(TTL_FILE))
                 .unwrap()
                 .trim(),
-            "120"
+            "3600"
         );
         assert_eq!(files.list(&key).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn memory_session_file_ttl_is_fixed_at_two_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = store(dir.path());
+        let key = key();
+        files.prepare_for_execution(&key, true).await.unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(files.session_dir(&key).join(TTL_FILE))
+                .unwrap()
+                .trim(),
+            MEMORY_SESSION_FILE_TTL_SECS.to_string()
+        );
+        assert!(
+            files
+                .write_upload(&key, "fixed.bin", b"data", Some(MIN_FILE_TTL_SECS))
+                .await
+                .is_err()
+        );
+        files
+            .write_upload(&key, "fixed.bin", b"data", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(files.session_dir(&key).join(TTL_FILE))
+                .unwrap()
+                .trim(),
+            MEMORY_SESSION_FILE_TTL_SECS.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn persistent_upload_ttl_minimum_is_one_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = store(dir.path());
+        let key = key();
+        assert!(
+            files
+                .write_upload(&key, "too-short.bin", b"data", Some(MIN_FILE_TTL_SECS - 1))
+                .await
+                .is_err()
+        );
+        files
+            .write_upload(&key, "minimum.bin", b"data", Some(MIN_FILE_TTL_SECS))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -556,13 +767,13 @@ mod tests {
         let files = store(dir.path());
         let key = key();
         files
-            .write_upload(&key, "deck.pptx", b"bytes", Some(60))
+            .write_upload(&key, "deck.pptx", b"bytes", Some(3600))
             .await
             .unwrap();
         assert_eq!(files.reap().await.unwrap(), 0);
 
         let marker = files.session_dir(&key).join(ACTIVE_FILE);
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(6000);
         tokio::fs::File::open(&marker)
             .await
             .unwrap()
@@ -582,41 +793,101 @@ mod tests {
         old.sandbox_id = "old".into();
         let mut recent = key();
         recent.sandbox_id = "recent".into();
-        files
-            .write_upload(&old, "a.bin", b"12345678", None)
+        let old_paths = files.prepare(&old, None).await.unwrap();
+        tokio::fs::write(old_paths.outputs_dir.join("a.bin"), b"12345678")
             .await
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        files
-            .write_upload(&recent, "b.bin", b"12345678", None)
+        let recent_paths = files.prepare(&recent, None).await.unwrap();
+        tokio::fs::write(recent_paths.outputs_dir.join("b.bin"), b"12345678")
             .await
             .unwrap();
         assert_eq!(files.reap().await.unwrap(), 1);
         assert!(files.list(&old).await.unwrap().is_empty());
         assert_eq!(files.list(&recent).await.unwrap().len(), 1);
     }
-}
 
-fn mime_for(name: &str) -> String {
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        Some("ppt") => "application/vnd.ms-powerpoint",
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        Some("doc") => "application/msword",
-        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        Some("xls") => "application/vnd.ms-excel",
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("txt") | Some("md") | Some("csv") => "text/plain; charset=utf-8",
-        Some("json") => "application/json",
-        Some("zip") => "application/zip",
-        _ => "application/octet-stream",
+    #[tokio::test]
+    async fn upload_caps_count_bytes_across_sessions_and_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = SandboxFiles::new(dir.path().to_path_buf(), 10, 10);
+        let mut first = key();
+        first.sandbox_id = "first".into();
+        files
+            .write_upload(&first, "first.bin", b"12345678", None)
+            .await
+            .unwrap();
+
+        let mut same_principal = first.clone();
+        same_principal.sandbox_id = "second".into();
+        assert!(
+            files
+                .write_upload(&same_principal, "second.bin", b"123", None)
+                .await
+                .is_err()
+        );
+
+        let mut other_principal = same_principal;
+        other_principal.client_key_id = "principal-2".into();
+        assert!(
+            files
+                .write_upload(&other_principal, "second.bin", b"123", None)
+                .await
+                .is_err()
+        );
     }
-    .to_string()
+
+    #[tokio::test]
+    async fn replacing_upload_uses_net_size_for_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = SandboxFiles::new(dir.path().to_path_buf(), 10, 10);
+        let key = key();
+        files
+            .write_upload(&key, "data.bin", b"12345678", None)
+            .await
+            .unwrap();
+
+        let replacement = files
+            .write_upload(&key, "data.bin", b"1234567890", None)
+            .await
+            .unwrap();
+        assert_eq!(replacement.size, 10);
+        assert_eq!(files.list(&key).await.unwrap()[0].size, 10);
+    }
+
+    #[tokio::test]
+    async fn concurrent_uploads_cannot_race_past_space_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = SandboxFiles::new(dir.path().to_path_buf(), 1024, 10);
+        let mut first = key();
+        first.sandbox_id = "parallel-1".into();
+        let mut second = key();
+        second.sandbox_id = "parallel-2".into();
+
+        let (a, b) = tokio::join!(
+            files.write_upload(&first, "a.bin", b"12345678", None),
+            files.write_upload(&second, "b.bin", b"12345678", None),
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+    }
+
+    #[tokio::test]
+    async fn upload_caps_include_nested_generated_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = SandboxFiles::new(dir.path().to_path_buf(), 10, 10);
+        let key = key();
+        let paths = files.prepare(&key, None).await.unwrap();
+        let nested = paths.outputs_dir.join("reports/nested");
+        tokio::fs::create_dir_all(&nested).await.unwrap();
+        tokio::fs::write(nested.join("report.bin"), b"12345678")
+            .await
+            .unwrap();
+
+        assert!(
+            files
+                .write_upload(&key, "input.bin", b"123", None)
+                .await
+                .is_err()
+        );
+    }
 }

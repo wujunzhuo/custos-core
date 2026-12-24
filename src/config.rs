@@ -21,7 +21,14 @@ pub struct ServerConfig {
     /// Public URL used when generating client bundles. When null it is
     /// inferred from the request Host header.
     pub public_url: Option<String>,
+    /// Hard upper bound for any request body accepted by core routes.
     pub body_limit_bytes: usize,
+    /// Route-specific MCP request cap, further constrained by
+    /// `body_limit_bytes`.
+    pub mcp_body_limit_bytes: usize,
+    /// Route-specific multipart upload cap, including multipart framing, and
+    /// further constrained by `body_limit_bytes`.
+    pub upload_body_limit_bytes: usize,
     /// MCP client call timeout advertised in generated client configs, in ms.
     pub mcp_timeout_ms: u64,
 }
@@ -31,16 +38,19 @@ impl Default for ServerConfig {
         Self {
             bind: "127.0.0.1:9070".parse().expect("valid default bind"),
             public_url: None,
-            body_limit_bytes: 32 * 1024 * 1024,
+            body_limit_bytes: DEFAULT_UPLOAD_BODY_LIMIT_BYTES,
+            mcp_body_limit_bytes: 2 * 1024 * 1024,
+            upload_body_limit_bytes: DEFAULT_UPLOAD_BODY_LIMIT_BYTES,
             mcp_timeout_ms: 300_000,
         }
     }
 }
 
-/// Default sliding lifetime of a sandbox when `run_code` omits `ttl_seconds`.
+/// Default sliding lifetime of a persistent sandbox when `run_code` omits
+/// `ttl_seconds`.
 pub const DEFAULT_SANDBOX_TTL_SECS: u64 = 6 * 60 * 60;
 
-/// Maximum lifetime a consumer can request for a sandbox.
+/// Maximum sliding lifetime a consumer can request for a persistent sandbox.
 pub const MAX_SANDBOX_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// Default inactivity timeout before a running or paused sandbox is stopped,
@@ -66,11 +76,24 @@ pub const DEFAULT_SANDBOX_EVICTION_IDLE_MINUTES: u64 = 30;
 /// persistent agent does not specify `ttl_seconds`.
 pub const DEFAULT_FILE_TTL_SECS: u64 = 72 * 60 * 60;
 
+/// Fixed inactivity window for sandbox and session-file lifetimes in
+/// server-generated memory sessions. This lifetime is not caller-configurable.
+pub const MEMORY_SESSION_TTL_SECS: u64 = 2 * 60 * 60;
+/// Compatibility alias retained for callers that referenced the file-specific
+/// name before the TTL was applied to the complete memory-session lifecycle.
+pub const MEMORY_SESSION_FILE_TTL_SECS: u64 = MEMORY_SESSION_TTL_SECS;
+
+/// Minimum inactivity window a caller can request for persistent session files.
+pub const MIN_FILE_TTL_SECS: u64 = 60 * 60;
+
 /// Maximum inactivity window a caller can request for session files.
 pub const MAX_FILE_TTL_SECS: u64 = 14 * 24 * 60 * 60;
 
 /// Maximum size of one uploaded session file.
 pub const MAX_SANDBOX_FILE_BYTES: usize = 100 * 1024 * 1024;
+
+/// Allows the maximum file size plus multipart headers and framing.
+pub const DEFAULT_UPLOAD_BODY_LIMIT_BYTES: usize = MAX_SANDBOX_FILE_BYTES + 1024 * 1024;
 
 /// Maximum number of files in one session's `uploads/` + `outputs/` directories.
 pub const MAX_SANDBOX_FILE_COUNT: usize = 64;
@@ -204,6 +227,14 @@ pub struct CoreConfig {
 
 impl CoreConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.server.body_limit_bytes == 0
+            || self.server.mcp_body_limit_bytes == 0
+            || self.server.upload_body_limit_bytes == 0
+        {
+            return Err(AppError::BadRequest(
+                "server request body limits must be greater than zero".into(),
+            ));
+        }
         if self.sandbox.idle_stop().is_zero() {
             return Err(AppError::BadRequest(
                 "sandbox idle stop must be greater than zero".into(),
@@ -260,7 +291,7 @@ mod tests {
         DEFAULT_MAX_FILE_BYTES_PER_SPACE, DEFAULT_MAX_SANDBOXES_PER_PRINCIPAL,
         DEFAULT_MAX_SANDBOXES_PER_SPACE, DEFAULT_SANDBOX_EVICTION_IDLE_MINUTES,
         DEFAULT_SANDBOX_IDLE_STOP_MINUTES, DEFAULT_SANDBOX_TTL_SECS, MAX_FILE_TTL_SECS,
-        MAX_SANDBOX_TTL_SECS,
+        MAX_SANDBOX_TTL_SECS, MEMORY_SESSION_FILE_TTL_SECS, MIN_FILE_TTL_SECS,
     };
 
     #[test]
@@ -300,6 +331,8 @@ mod tests {
             "data/sandbox-files"
         );
         assert_eq!(DEFAULT_FILE_TTL_SECS, 72 * 60 * 60);
+        assert_eq!(MEMORY_SESSION_FILE_TTL_SECS, 2 * 60 * 60);
+        assert_eq!(MIN_FILE_TTL_SECS, 60 * 60);
         assert_eq!(MAX_FILE_TTL_SECS, 14 * 24 * 60 * 60);
         assert_eq!(
             config.sandbox.max_file_bytes_per_principal,
@@ -310,12 +343,24 @@ mod tests {
             DEFAULT_MAX_FILE_BYTES_PER_SPACE
         );
         assert!(!config.sandbox.network_egress_allow_private);
+        assert_eq!(config.server.mcp_body_limit_bytes, 2 * 1024 * 1024);
+        assert_eq!(
+            config.server.upload_body_limit_bytes,
+            super::DEFAULT_UPLOAD_BODY_LIMIT_BYTES
+        );
         assert!(config.validate().is_ok());
     }
 
     #[test]
     fn zero_idle_stop_is_rejected() {
         let config: CoreConfig = serde_yaml::from_str("sandbox:\n  idle_stop_minutes: 0").unwrap();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn zero_request_body_limits_are_rejected() {
+        let config: CoreConfig =
+            serde_yaml::from_str("server:\n  mcp_body_limit_bytes: 0").unwrap();
         assert!(config.validate().is_err());
     }
 

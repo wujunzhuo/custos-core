@@ -10,7 +10,7 @@ Read [Conventions](conventions.md) first. This guide covers MCP tools and sessio
 | `list_skills` | Returns `skill_id`, `name`, `description`, `updated_at` for published Skills |
 | `get_skill_info` | Returns prompt, outline, output schema, `required_env_var`, static resource metadata and `updated_at` |
 | `read_skill_resource` | Reads one static resource by `name`, optionally mirroring it into the sandbox `$HOME/resources/<skill_id>/...` |
-| `run_code` | Runs a self-contained Bash script in the persistent sandbox; optional `skill_id`, `session_id`, `ttl_seconds` (1s–7d, default 6h, sliding) |
+| `run_code` | Runs a self-contained Bash script; omitting `session_id` creates a temporary memory session with a fixed 2h sliding lifetime, while caller-supplied session IDs use a persistent sandbox (default 6h sliding, optional `ttl_seconds` 1s–7d) |
 | `read_sandbox_file` | Reads a generated file by path relative to sandbox `$HOME` (UTF-8 text or base64) |
 | `delete_session_sandbox` | Deletes the sandbox on explicit user request to reset the environment; session files are kept |
 
@@ -18,7 +18,7 @@ Read [Conventions](conventions.md) first. This guide covers MCP tools and sessio
 
 ## Session files
 
-- `POST /api/space/{space_id}/sandbox/{sandbox_id}/file`: multipart `file` plus optional `ttl_seconds` (1s–14d, default 72h inactivity); writes to `$HOME/uploads/<name>`.
+- `POST /api/space/{space_id}/sandbox/{sandbox_id}/file`: multipart `file` plus optional `ttl_seconds` (1h–14d for persistent sessions; default 72h inactivity); writes to `$HOME/uploads/<name>`. Memory-session files use a fixed 2h sliding TTL. One file is limited to 100 MiB; the request also has a separately configured multipart body limit.
 - `GET /api/space/{space_id}/sandbox/{sandbox_id}/file`: lists `uploads/` and `outputs/` with `expires_at` and a backup notice.
 - `GET /api/space/{space_id}/sandbox/{sandbox_id}/file?path=outputs/<name>`: streams the file and refreshes its inactivity TTL. Only `uploads/` and `outputs/` paths are allowed.
 

@@ -14,8 +14,8 @@ cargo run --bin custos-core
 - `skill_space_id` (default `custos_team`) is injected as the server-derived `CUSTOS_CONTEXT.space`.
 - Single YAML config file: `server`, `sandbox`, `storage`, `logging`, `env`, `profile`, `skills_dir`, optional `auth_token`, `skill_space_id`.
 - `skills/<skill_id>/skill.yaml` + `resources/` hold the Skill definitions and static files. **Dynamic reload**: changing a YAML file or resource is picked up on the next request and advances `get_space_version`; no restart.
-- `env` holds server-side Skill env values injected into each execution only (redacted from stdout/stderr and audit logs). A Skill declares `required_env_var` while the value lives in server config; see `skills/remote-code-demo`.
-- Audit records are appended as JSONL under `storage.local_root/sandbox_log.jsonl`.
+- `env` holds server-side Skill env values injected into each execution only (redacted best-effort from stdout/stderr and file reads). A Skill declares `required_env_var` while the value lives in server config; see `skills/remote-code-demo`.
+- Standalone mode does not persist execution audit logs. Library hosts may provide an `AuditSink` if they need that capability.
 - `CUSTOS_CONFIG=path/to/config.yaml` overrides the default config path. `/docs` is public; set `auth_token` when binding beyond loopback.
 
 ### Bundled demo skills (neutral, no customer data)
@@ -47,4 +47,4 @@ See [docs/index.md](docs/index.md) for the guide set (conventions, role guides, 
 
 ## Tests
 
-`cargo test` runs without PostgreSQL (46 core tests + 3 standalone tests).
+`cargo test` runs without PostgreSQL.

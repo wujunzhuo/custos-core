@@ -9,7 +9,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore};
 use crate::blob::BlobStore;
 use crate::config::{
     CoreConfig, DEFAULT_MAX_CODE_BYTES, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_SANDBOX_TTL_SECS,
-    MAX_SANDBOX_TTL_SECS,
+    MAX_SANDBOX_TTL_SECS, MEMORY_SESSION_TTL_SECS,
 };
 use crate::context::{MAX_SANDBOX_ID_BYTES, RequestContext};
 use crate::crypto::redact;
@@ -121,7 +121,8 @@ impl ExecutionService {
     }
 
     /// Resume an existing sandbox for read/resource operations without creating
-    /// one or extending its expiry lease. Returns `None` when it does not exist.
+    /// one. Successful reads refresh its sliding lease; returns `None` when the
+    /// sandbox does not exist.
     pub(crate) async fn resume_existing_sandbox(
         &self,
         key: &SandboxKey,
@@ -137,15 +138,13 @@ impl ExecutionService {
             drop(sandbox_guard);
             return Ok(None);
         }
-        // A read is activity (the VM was resumed), but it must not extend TTL.
+        let pause_guard = SandboxPauseGuard::new(self.runner.clone(), key.clone(), sandbox_guard);
+        // A successful read is activity and renews the persisted sliding lease.
         if let Err(err) = self.runner.touch_activity(key).await {
-            tracing::warn!(error = %err, "failed to refresh sandbox activity");
+            pause_guard.pause().await;
+            return Err(err);
         }
-        Ok(Some(SandboxPauseGuard::new(
-            self.runner.clone(),
-            key.clone(),
-            sandbox_guard,
-        )))
+        Ok(Some(pause_guard))
     }
 
     /// Writes one resource file into a sandbox.
@@ -161,6 +160,23 @@ impl ExecutionService {
     /// Reads one file from a sandbox, e.g. a generated report.
     pub async fn read_guest_file(&self, key: &SandboxKey, path: &str) -> Result<Option<Vec<u8>>> {
         self.runner.read_guest_file(key, path).await
+    }
+
+    pub async fn read_guest_file_limited(
+        &self,
+        key: &SandboxKey,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        self.runner
+            .read_guest_file_limited(key, path, max_bytes)
+            .await
+    }
+
+    /// Refreshes an already-existing sandbox's sliding lease for external
+    /// session-file activity without creating or resuming the sandbox.
+    pub async fn refresh_sandbox_activity(&self, key: &SandboxKey) -> Result<()> {
+        self.runner.touch_activity(key).await
     }
 
     /// Resolves the sandbox runtime from the skill_space's default profile, falling
@@ -203,7 +219,10 @@ impl ExecutionService {
                 continue;
             }
             let Some(bytes) = self.blob.get(&info.blob_key).await? else {
-                continue;
+                return Err(AppError::internal(format!(
+                    "Skill resource '{}' is missing from blob storage",
+                    info.name
+                )));
             };
             let path = format!("{guest_root}/{skill_id}/{}", info.name);
             self.runner.write_guest_file(key, &path, &bytes).await?;
@@ -232,37 +251,49 @@ impl ExecutionService {
     ) -> Result<ExecutionResult> {
         let started = Instant::now();
         let execution_id = new_id();
+        let requested_memory_session = sandbox_override.or(context.sandbox_id.as_deref()).is_none();
         let sandbox_id = sandbox_override
             .or(context.sandbox_id.as_deref())
             .map(validate_sandbox_id)
             .transpose()?
             .unwrap_or_else(new_id);
-        let ttl = ttl_seconds.unwrap_or(DEFAULT_SANDBOX_TTL_SECS);
+        let key = SandboxKey {
+            skill_space_id: client.skill_space_id.clone(),
+            client_key_id: client.id.clone(),
+            sandbox_id: sandbox_id.clone(),
+        };
+        let memory_session = requested_memory_session || self.runner.is_memory_session(&key).await;
+        let ttl = if memory_session {
+            MEMORY_SESSION_TTL_SECS
+        } else {
+            ttl_seconds.unwrap_or(DEFAULT_SANDBOX_TTL_SECS)
+        };
         // Clamp only for constructing a harmless unused deadline on invalid
-        // inputs. The request still fails below and is recorded in the audit log.
+        // inputs. The request still fails below and is offered to the host's
+        // audit sink (standalone mode intentionally uses a no-op sink).
         let expires_at = Utc::now() + ChronoDuration::seconds(ttl.min(MAX_SANDBOX_TTL_SECS) as i64);
         let mut sensitive_values = Vec::new();
-        let result = if !(1..=MAX_SANDBOX_TTL_SECS).contains(&ttl) {
+        let result = if memory_session && ttl_seconds.is_some() {
+            Err(AppError::BadRequest(format!(
+                "ttl_seconds cannot be set for a memory session; its lifetime is fixed at {MEMORY_SESSION_TTL_SECS} seconds"
+            )))
+        } else if !(1..=MAX_SANDBOX_TTL_SECS).contains(&ttl) {
             Err(AppError::BadRequest(format!(
                 "ttl_seconds must be between 1 and {MAX_SANDBOX_TTL_SECS}"
             )))
         } else {
-            match self.admit_sandbox(client, &sandbox_id).await {
-                Err(err) => Err(err),
-                Ok(()) => {
-                    self.run_code_inner(
-                        client,
-                        skill_id,
-                        code,
-                        &sandbox_id,
-                        &execution_id,
-                        expires_at,
-                        context,
-                        &mut sensitive_values,
-                    )
-                    .await
-                }
-            }
+            self.run_code_inner(
+                client,
+                skill_id,
+                code,
+                &sandbox_id,
+                &execution_id,
+                expires_at,
+                context,
+                &mut sensitive_values,
+                memory_session,
+            )
+            .await
         };
         let duration_ms = result.as_ref().map_or_else(
             |_| started.elapsed().as_millis() as i64,
@@ -351,6 +382,7 @@ impl ExecutionService {
         expires_at: DateTime<Utc>,
         context: &RequestContext,
         sensitive_out: &mut Vec<String>,
+        memory_session: bool,
     ) -> Result<ExecutionResult> {
         if code.trim().is_empty() {
             return Err(AppError::BadRequest("Bash script must not be empty".into()));
@@ -414,6 +446,10 @@ impl ExecutionService {
             )));
         }
 
+        // Complete request/config validation before admission can evict an
+        // existing sandbox to make room for a new one.
+        self.admit_sandbox(client, sandbox_id).await?;
+
         let key = SandboxKey {
             skill_space_id: client.skill_space_id.clone(),
             client_key_id: client.id.clone(),
@@ -454,16 +490,16 @@ impl ExecutionService {
         // a pause attempt.
         let pause_guard = SandboxPauseGuard::new(self.runner.clone(), key.clone(), sandbox_guard);
         let result = async {
-            self.runner.ensure(&key, &spec).await?;
-            if let Err(err) = self.runner.touch(&key, expires_at).await {
-                tracing::warn!(error = %err, "failed to refresh sandbox activity");
-            }
-            if let Some(skill_id) = skill_id
-                && let Err(err) = self
-                    .sync_into_sandbox(&client.skill_space_id, skill_id, &key, &spec)
-                    .await
-            {
-                tracing::warn!(error = %err, "failed to sync Skill resources into sandbox");
+            self.runner
+                .prepare_session_files(&key, memory_session)
+                .await?;
+            self.runner
+                .ensure_with_expiry(&key, &spec, expires_at)
+                .await?;
+            self.runner.touch(&key, expires_at).await?;
+            if let Some(skill_id) = skill_id {
+                self.sync_into_sandbox(&client.skill_space_id, skill_id, &key, &spec)
+                    .await?;
             }
             self.runner.execute(request).await
         }

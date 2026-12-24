@@ -5,13 +5,14 @@
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Extension, Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::config::ServerConfig;
 use crate::docs;
 use crate::error::{AppError, NOT_FOUND, Result};
 use crate::mcp::{mcp_handler, mcp_handler_with_space};
@@ -20,21 +21,38 @@ use crate::sandbox::SandboxKey;
 use crate::sandbox_files::FILE_NOTICE;
 use crate::state::CoreState;
 
-/// Core routes parameterized by `CoreState`; hosts can add their own layers
-/// and state conversions before calling `.with_state(core_state)`.
+/// Core routes parameterized by `CoreState` using default request limits.
+/// Hosts with custom [`ServerConfig`] values should call
+/// [`routes_with_limits`] to apply those limits before `.with_state(...)`.
 pub fn routes() -> Router<CoreState> {
+    routes_with_limits(&ServerConfig::default())
+}
+
+/// Core routes with configured request-body limits. The general limit is a
+/// hard ceiling; MCP and multipart routes may set smaller limits.
+pub fn routes_with_limits(server: &ServerConfig) -> Router<CoreState> {
+    let mcp_limit = server.body_limit_bytes.min(server.mcp_body_limit_bytes);
+    let upload_limit = server.body_limit_bytes.min(server.upload_body_limit_bytes);
     Router::new()
-        .route("/mcp", post(mcp_handler))
-        .route("/mcp/{space_id}", post(mcp_handler_with_space))
+        .route(
+            "/mcp",
+            post(mcp_handler).layer(DefaultBodyLimit::max(mcp_limit)),
+        )
+        .route(
+            "/mcp/{space_id}",
+            post(mcp_handler_with_space).layer(DefaultBodyLimit::max(mcp_limit)),
+        )
         .route(
             "/api/space/{space_id}/sandbox/{sandbox_id}/file",
-            post(upload_sandbox_file).get(get_sandbox_file),
+            post(upload_sandbox_file)
+                .layer(DefaultBodyLimit::max(upload_limit))
+                .get(get_sandbox_file),
         )
 }
 
 /// Convenience router with `CoreState` and core docs already supplied.
 pub fn router(state: CoreState) -> Router {
-    routes()
+    routes_with_limits(&state.config.server)
         .with_state(state)
         .merge(docs::router().with_state(()))
 }
@@ -110,6 +128,7 @@ async fn upload_sandbox_file(
         .sandbox_files
         .write_upload(&key, &name, &bytes, ttl_seconds)
         .await?;
+    state.execution.refresh_sandbox_activity(&key).await?;
     Ok(Json(
         json!({ "ok": true, "data": { "file": info, "notice": FILE_NOTICE } }),
     ))
@@ -128,8 +147,10 @@ async fn get_sandbox_file(
     Query(query): Query<SandboxFileQuery>,
 ) -> Result<Response> {
     let key = sandbox_file_key(&client, &space_id, &sandbox_id)?;
-    state.sandbox_files.touch(&key).await;
     let Some(path) = query.path else {
+        if state.sandbox_files.touch_if_exists(&key).await? {
+            state.execution.refresh_sandbox_activity(&key).await?;
+        }
         let files = state.sandbox_files.list(&key).await?;
         return Ok(Json(json!({
             "ok": true,
@@ -144,6 +165,8 @@ async fn get_sandbox_file(
     let Some((bytes, mime)) = state.sandbox_files.read(&key, &path).await? else {
         return Err(AppError::NotFound(NOT_FOUND.to_string()));
     };
+    state.sandbox_files.touch_checked(&key).await?;
+    state.execution.refresh_sandbox_activity(&key).await?;
     let name = path.rsplit('/').next().unwrap_or(&path);
     let mut headers = HeaderMap::new();
     headers.insert(

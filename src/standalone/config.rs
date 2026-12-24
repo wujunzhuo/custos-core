@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::config::CoreConfig;
 use crate::error::{AppError, Result};
-use crate::sandbox::SandboxOverrides;
+use crate::sandbox::{SandboxOverrides, valid_skill_space_id};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -87,20 +87,34 @@ impl StandaloneConfig {
                 "service_key_id must be a safe non-empty identifier".into(),
             ));
         }
-        if self.skill_space_id.trim().is_empty()
-            || self.skill_space_id.len() > 128
-            || self.skill_space_id.contains('/')
-            || self.skill_space_id.contains('\\')
-            || self
-                .skill_space_id
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == "..")
-            || self.skill_space_id.chars().any(char::is_control)
-        {
+        if self.skill_space_id.len() > 128 || !valid_skill_space_id(&self.skill_space_id) {
             return Err(AppError::BadRequest(
                 "skill_space_id must be a safe non-empty scope name".into(),
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StandaloneConfig;
+
+    #[test]
+    fn skill_space_id_uses_cache_path_character_rules() {
+        for id in ["space-name_1", "custosTeam9"] {
+            let config = StandaloneConfig {
+                skill_space_id: id.into(),
+                ..StandaloneConfig::default()
+            };
+            assert!(config.validate().is_ok(), "id={id}");
+        }
+        for id in ["", "two words", "space.name", "团队", "slash/name"] {
+            let config = StandaloneConfig {
+                skill_space_id: id.into(),
+                ..StandaloneConfig::default()
+            };
+            assert!(config.validate().is_err(), "id={id}");
+        }
     }
 }

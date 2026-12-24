@@ -7,6 +7,6 @@ pub use image::{SANDBOX_IMAGE, SandboxCapabilities, SandboxImage};
 pub use microsandbox::MicrosandboxRunner;
 pub use runner::{
     ExecutionRequest, RawExecution, ReaperOutcome, RunnerConfig, SandboxKey, SandboxRunner,
-    TrackedSandbox,
+    TrackedSandbox, valid_skill_space_id,
 };
 pub use spec::{NetworkDefaultEgress, SandboxOverrides, SandboxSpec};

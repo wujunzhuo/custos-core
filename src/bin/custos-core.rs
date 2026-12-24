@@ -6,9 +6,9 @@ use std::time::Duration;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
 use custos_core::blob::{BlobStore, LocalBlobStore};
-use custos_core::ports::{AuditSink, EnvProvider, SkillCatalog};
+use custos_core::ports::{EnvProvider, SkillCatalog};
 use custos_core::standalone::{
-    StandaloneConfig, audit::JsonlAudit, auth::inject_local_principal, catalog::FileSkillCatalog,
+    NoopAudit, StandaloneConfig, auth::inject_local_principal, catalog::FileSkillCatalog,
     env::ConfigEnv,
 };
 use custos_core::{CoreState, router};
@@ -57,16 +57,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let env: Arc<dyn EnvProvider> = Arc::new(ConfigEnv {
         values: config.env.clone(),
     });
-    let audit: Arc<dyn AuditSink> = Arc::new(JsonlAudit {
-        path: config.core.storage.local_root.join("sandbox_log.jsonl"),
-    });
+    let audit = Arc::new(NoopAudit);
     let core = CoreState::with_microsandbox(config.core.clone(), catalog, env, audit, blob);
     spawn_reaper(core.clone());
 
     let app = Router::new()
         .merge(custos_core::docs::router().with_state(()))
         .merge(
-            router::routes()
+            router::routes_with_limits(&config.core.server)
                 .with_state(core)
                 .layer(from_fn_with_state(config.clone(), inject_local_principal)),
         );

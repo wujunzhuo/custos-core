@@ -16,16 +16,24 @@ One YAML config file (`config.yaml`, or the path from `CUSTOS_CONFIG`) holds:
 | `profile` | Optional `cpus`, `memory_mib`, `timeout_secs` overrides |
 | `server`, `sandbox`, `storage`, `logging` | Listener, sandbox limits/lifecycle, local blobs and tracing |
 
+Request bodies have route-specific limits. `server.body_limit_bytes` is a
+hard ceiling; `server.mcp_body_limit_bytes` applies to MCP JSON requests and
+`server.upload_body_limit_bytes` applies to multipart uploads. The effective
+limit for each route is the smaller of its route limit and the hard ceiling.
+Defaults are 2 MiB for MCP and 101 MiB for uploads (100 MiB file plus framing).
+Raise the hard ceiling and upload limit together if a deployment needs uploads
+larger than the defaults.
+
 ## Dynamic Skill loading
 
 A directory signature over all `skill.yaml` and resource files is checked on each catalog call. Any add, edit or delete is picked up without restart, and `get_space_version` advances. Resource bytes are stored content-addressed under `storage.local_root`.
 
-## Audit and lifecycle
+## Lifecycle and logging
 
-- One redacted JSON line per execution is appended to `storage.local_root/sandbox_log.jsonl`.
-- Reaper runs every 30 minutes: running/paused sandboxes idle beyond `idle_stop_minutes` (default 15) stop to release memory; sandboxes past `ttl_seconds` (default 6 hours, sliding) and stopped sandboxes over per-principal (5) / per-space (50) caps are deleted.
-- Session files under `$HOME/uploads` and `$HOME/outputs` survive sandbox recreation, with their own inactivity TTL (72 hours default, up to 14 days on upload) and byte caps.
+- The standalone binary does not persist execution logs. It emits operational tracing only; library hosts may provide their own `AuditSink` implementation.
+- Reaper runs every 30 minutes: running/paused sandboxes idle beyond `idle_stop_minutes` (default 15) stop to release memory; memory sessions expire after a fixed 2-hour sliding TTL, while persistent sandboxes use `ttl_seconds` (default 6 hours, maximum 7 days). Persistent execution/read activity renews the sandbox lease; stopped sandboxes over per-principal (5) / per-space (50) caps are deleted.
+- Session files under `$HOME/uploads` and `$HOME/outputs` survive sandbox recreation. Memory-session files share the fixed 2-hour sliding TTL; persistent sessions default to 72 hours, with upload overrides from 1 hour to 14 days. Execution, upload and read activity renew file TTLs. Per-principal/space byte caps apply.
 
 ## Verification and stop conditions
 
-Verify config parses, `get_space_version` and `list_skills` reflect YAML edits, `run_code` sees configured env without echoing it, and audit records are redacted. Stop when credentials appear in config paths shared with clients, env values are printed by a script, or file lifecycle expectations conflict with backup requirements.
+Verify config parses, `get_space_version` and `list_skills` reflect YAML edits, `run_code` sees configured env without echoing it, and output/file reads apply best-effort redaction. Stop when credentials appear in config paths shared with clients, env values are printed by a script, or file lifecycle expectations conflict with backup requirements.

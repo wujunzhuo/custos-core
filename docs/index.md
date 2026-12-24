@@ -7,7 +7,7 @@ These guides describe the standalone Custos Core service: one space, one YAML co
 - [Conventions](conventions.md) — read first: terminology, security boundaries, Skill cache state machine, verification and stop conditions.
 - [Skill Authoring Guide](skill-authoring.md) — Skill YAML schema, static resources, `required_env_var` and review rules.
 - [Consumer Guide](consumer.md) — MCP tool contracts, session files and backup requirements.
-- [Operations Guide](operations.md) — configuration file, dynamic reload, env injection, audit log and lifecycle.
+- [Operations Guide](operations.md) — configuration file, dynamic reload, env injection and lifecycle.
 
 ## Service origin and credentials
 

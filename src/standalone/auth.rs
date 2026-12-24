@@ -62,6 +62,11 @@ pub async fn inject_local_principal(
         }
     } else {
         if let Some(expected) = &config.auth_token {
+            // An explicitly configured empty/whitespace token must never turn
+            // the protected routes into the unauthenticated local mode.
+            if expected.trim().is_empty() {
+                return unauthorized();
+            }
             let ok: bool = expected
                 .as_bytes()
                 .ct_eq(bearer.unwrap_or("").as_bytes())
@@ -120,7 +125,7 @@ mod tests {
     use axum::routing::get;
     use tower::ServiceExt;
 
-    async fn whoami(State(config): State<Arc<StandaloneConfig>>, req: Request<Body>) -> Response {
+    async fn whoami(State(_config): State<Arc<StandaloneConfig>>, req: Request<Body>) -> Response {
         let principal = req
             .extensions()
             .get::<ConsumerPrincipal>()
@@ -241,5 +246,19 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), expected, "{uri} {auth:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn empty_auth_token_never_authenticates_a_request() {
+        let config = StandaloneConfig {
+            auth_token: Some(String::new()),
+            ..StandaloneConfig::default()
+        };
+        let response = app(config)
+            .oneshot(Request::builder().uri("/mcp").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }

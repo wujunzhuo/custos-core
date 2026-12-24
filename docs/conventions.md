@@ -48,12 +48,12 @@ Cache per space: version, Skill list, `get_skill_info` by `skill_id` + `updated_
 ## Session files and temporary storage
 
 - `$HOME/uploads` holds uploaded user files; `$HOME/outputs` holds generated outputs. They are host directories bind-mounted into the sandbox and survive sandbox recreation.
-- Files are temporary: reclaimed after inactivity (72 hours default, 1 hour to 14 days on upload), refreshed by `run_code`, upload and download, plus disk byte caps. `delete_session_sandbox` does not delete them.
+- Memory sessions are created when `run_code` omits `session_id`; their sandbox and files use a fixed, non-configurable 2-hour sliding TTL. Reusing the returned id keeps the session in memory mode. Caller-supplied persistent session IDs use a 6-hour default sandbox TTL (up to 7 days) and a 72-hour file TTL (uploads may set 1 hour to 14 days). Execution and successful read operations refresh persistent sandbox leases; file activity is refreshed by execution, upload and reads. `delete_session_sandbox` does not delete files.
 - Always tell the user to download and back up important files; prompts are soft constraints, not a guarantee against automatic deletion.
 
 ## Security boundaries
 
 - `CUSTOS_CONTEXT` identity fields are server-derived; `data` is caller-controlled and untrusted. Never use `data` for identity or authorization.
-- Secrets live in the server config `env` section and are injected only for one execution; they are redacted best-effort from stdout, stderr and audit logs. Never put credentials in Skill YAML, prompts, static resources or generated files.
+- Secrets live in the server config `env` section and are injected only for one execution; they are redacted best-effort from stdout, stderr and file reads. Standalone mode does not persist execution audits; a library host may add its own audit sink. Never put credentials in Skill YAML, prompts, static resources or generated files.
 - `required_env_var` is a discovery hint, not an allowlist: every configured env value is injected into every run.
 - Redaction is best-effort: do not print or persist `CUSTOS_CONTEXT`, env values or tokens.

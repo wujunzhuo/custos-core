@@ -58,6 +58,31 @@ impl BlobStore for LocalBlobStore {
         }
     }
 
+    async fn get_limited(&self, key: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
+        let path = self.path_for(key)?;
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(AppError::internal(format!("failed to inspect blob: {err}")));
+            }
+        };
+        if metadata.len() > max_bytes as u64 {
+            return Err(AppError::BadRequest(format!(
+                "resource exceeds the {max_bytes} byte limit"
+            )));
+        }
+        let bytes = tokio::fs::read(&path)
+            .await
+            .map_err(|err| AppError::internal(format!("failed to read blob: {err}")))?;
+        if bytes.len() > max_bytes {
+            return Err(AppError::BadRequest(format!(
+                "resource exceeds the {max_bytes} byte limit"
+            )));
+        }
+        Ok(Some(bytes))
+    }
+
     async fn delete(&self, key: &str) -> Result<()> {
         let path = self.path_for(key)?;
         match tokio::fs::remove_file(&path).await {
@@ -81,6 +106,8 @@ mod tests {
         assert!(store.get(&key).await.unwrap().is_none());
         store.put(&key, b"hello").await.unwrap();
         assert_eq!(store.get(&key).await.unwrap().unwrap(), b"hello");
+        assert!(store.get_limited(&key, 4).await.is_err());
+        assert_eq!(store.get_limited(&key, 5).await.unwrap().unwrap(), b"hello");
         store.delete(&key).await.unwrap();
         assert!(store.get(&key).await.unwrap().is_none());
     }

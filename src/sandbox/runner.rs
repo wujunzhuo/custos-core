@@ -24,10 +24,19 @@ pub struct SandboxKey {
 impl SandboxKey {
     /// Stable digest shared with sandbox names and labels. Neither the client
     /// key id nor the sandbox id becomes a path or name component directly.
+    /// The complete composite key is included so equal principal/session ids
+    /// in different spaces cannot resolve to the same microVM.
     pub fn digest(&self) -> String {
-        let digest = hex::encode(Sha256::digest(
-            format!("{}|{}", self.client_key_id, self.sandbox_id).as_bytes(),
-        ));
+        let mut hasher = Sha256::new();
+        for component in [
+            self.skill_space_id.as_bytes(),
+            self.client_key_id.as_bytes(),
+            self.sandbox_id.as_bytes(),
+        ] {
+            hasher.update((component.len() as u64).to_be_bytes());
+            hasher.update(component);
+        }
+        let digest = hex::encode(hasher.finalize());
         digest[..24].to_string()
     }
 
@@ -80,8 +89,33 @@ pub struct ReaperOutcome {
 
 #[async_trait]
 pub trait SandboxRunner: Send + Sync {
+    /// Initializes host-side session-file retention before ensuring a sandbox.
+    /// Runners that mount session files should preserve existing lease metadata.
+    async fn prepare_session_files(&self, _key: &SandboxKey, _memory_session: bool) -> Result<()> {
+        Ok(())
+    }
+
+    /// Reports whether a previously generated session id still belongs to a
+    /// memory session. This lets callers keep its fixed lease after the id is
+    /// returned and explicitly passed back on later tool calls.
+    async fn is_memory_session(&self, _key: &SandboxKey) -> bool {
+        false
+    }
+
     /// Create, start, or resume this sandbox.
     async fn ensure(&self, key: &SandboxKey, spec: &SandboxSpec) -> Result<()>;
+    /// Ensure a sandbox with the requested initial lease. Implementations that
+    /// persist expiry metadata should apply it during creation, not only after
+    /// startup, so a newly created sandbox cannot briefly inherit a longer TTL.
+    async fn ensure_with_expiry(
+        &self,
+        key: &SandboxKey,
+        spec: &SandboxSpec,
+        _expires_at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.ensure(key, spec).await?;
+        Ok(())
+    }
     /// Start or resume an existing sandbox without creating a new one or
     /// changing its expiry. Returns `false` when no usable sandbox exists.
     async fn resume_existing(&self, key: &SandboxKey) -> Result<bool>;
@@ -122,6 +156,27 @@ pub trait SandboxRunner: Send + Sync {
         Ok(None)
     }
 
+    /// Reads a guest file subject to a size limit. Implementations should
+    /// enforce the limit before allocating the complete file (e.g. stat then a
+    /// bounded stream). The compatibility fallback checks after the existing
+    /// read method; remote runners should override it for pre-read protection.
+    async fn read_guest_file_limited(
+        &self,
+        key: &SandboxKey,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.read_guest_file(key, path).await? else {
+            return Ok(None);
+        };
+        if bytes.len() > max_bytes {
+            return Err(AppError::BadRequest(format!(
+                "file exceeds the {max_bytes} byte limit"
+            )));
+        }
+        Ok(Some(bytes))
+    }
+
     async fn remove_guest_file(&self, _key: &SandboxKey, _path: &str) -> Result<()> {
         Ok(())
     }
@@ -151,16 +206,20 @@ pub struct RunnerConfig {
 /// Resolves `<root>/<skill_space_id>`. Space ids are server-generated hex, but
 /// validate anyway so a bad id cannot escape the configured root.
 pub fn space_cache_dir(root: &Path, skill_space_id: &str) -> Result<PathBuf> {
-    if skill_space_id.is_empty()
-        || !skill_space_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if !valid_skill_space_id(skill_space_id) {
         return Err(AppError::BadRequest(
             "skill_space_id is not safe for a cache path".into(),
         ));
     }
     Ok(root.join(skill_space_id))
+}
+
+/// Validates the character set used for per-space cache path components.
+pub fn valid_skill_space_id(skill_space_id: &str) -> bool {
+    !skill_space_id.is_empty()
+        && skill_space_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[cfg(test)]
@@ -197,5 +256,21 @@ mod tests {
             }
             .sandbox_name()
         );
+    }
+
+    #[test]
+    fn sandbox_names_are_scoped_to_the_skill_space() {
+        let first = SandboxKey {
+            skill_space_id: "service-a".into(),
+            client_key_id: "same-principal".into(),
+            sandbox_id: "same-session".into(),
+        };
+        let second = SandboxKey {
+            skill_space_id: "service-b".into(),
+            ..first.clone()
+        };
+
+        assert_ne!(first.digest(), second.digest());
+        assert_ne!(first.sandbox_name(), second.sandbox_name());
     }
 }

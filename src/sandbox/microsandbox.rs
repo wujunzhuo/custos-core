@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use microsandbox::ExecEvent;
+use microsandbox::sandbox::fs::FsEntryKind;
 use microsandbox::sandbox::{Sandbox, SandboxStatus};
 use microsandbox::snapshot::GuestFlush;
 use microsandbox::{NetworkAction, NetworkPolicy};
@@ -26,6 +27,7 @@ const SPACE_LABEL: &str = "skill_space";
 const KEY_LABEL: &str = "client_key";
 const SANDBOX_LABEL: &str = "sandbox";
 const EXPIRES_AT_LABEL: &str = "expires-at";
+const TTL_SECONDS_LABEL: &str = "ttl-seconds";
 const LAST_ACTIVE_LABEL: &str = "last-active";
 
 /// Scripts larger than this are written to a hidden guest path instead of
@@ -120,7 +122,12 @@ impl MicrosandboxRunner {
         result
     }
 
-    async fn create(&self, key: &SandboxKey, spec: &SandboxSpec) -> Result<()> {
+    async fn create(
+        &self,
+        key: &SandboxKey,
+        spec: &SandboxSpec,
+        expires_at: DateTime<Utc>,
+    ) -> Result<()> {
         // Caches are scoped to the skill_space, never globally shared: sandboxes
         // from different spaces must not see or poison each other's packages.
         let uv_root = space_cache_dir(&self.config.uv_cache_dir, &key.skill_space_id)?;
@@ -158,11 +165,8 @@ impl MicrosandboxRunner {
             .label(SPACE_LABEL, key.skill_space_id.clone())
             .label(KEY_LABEL, key.client_key_id.clone())
             .label(SANDBOX_LABEL, key.sandbox_id.clone())
-            .label(
-                EXPIRES_AT_LABEL,
-                (Utc::now() + chrono::Duration::seconds(DEFAULT_SANDBOX_TTL_SECS as i64))
-                    .to_rfc3339(),
-            )
+            .label(EXPIRES_AT_LABEL, expires_at.to_rfc3339())
+            .label(TTL_SECONDS_LABEL, lease_seconds(expires_at).to_string())
             .label(LAST_ACTIVE_LABEL, Utc::now().to_rfc3339())
             .idle_timeout(self.config.idle_stop);
         if let Some(default_egress) = spec.network_default_egress {
@@ -192,6 +196,44 @@ impl MicrosandboxRunner {
                     "failed to create microsandbox {name}: {err}"
                 )))
             }
+        }
+    }
+
+    async fn ensure_with_lease(
+        &self,
+        key: &SandboxKey,
+        spec: &SandboxSpec,
+        expires_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let name = key.sandbox_name();
+        match Sandbox::get(&name).await {
+            Ok(sandbox) => {
+                let status = sandbox
+                    .info()
+                    .await
+                    .map_err(|err| AppError::internal(format!("failed to inspect sandbox: {err}")))?
+                    .status;
+                match status {
+                    SandboxStatus::Running => Ok(()),
+                    SandboxStatus::Paused => sandbox.resume().await.map_err(|err| {
+                        AppError::internal(format!("failed to resume sandbox {name}: {err}"))
+                    }),
+                    SandboxStatus::Stopped | SandboxStatus::Created => {
+                        let started = Sandbox::start(&name).await.map_err(|err| {
+                            AppError::internal(format!("failed to start sandbox {name}: {err}"))
+                        })?;
+                        self.keep(&name, started);
+                        Ok(())
+                    }
+                    SandboxStatus::Crashed | SandboxStatus::Draining | SandboxStatus::Starting => {
+                        let _ = sandbox.kill_with_timeout(STOP_TIMEOUT).await;
+                        let _ = Sandbox::remove(&name).await;
+                        self.forget(&name);
+                        self.create(key, spec, expires_at).await
+                    }
+                }
+            }
+            Err(_) => self.create(key, spec, expires_at).await,
         }
     }
 
@@ -263,6 +305,13 @@ fn parse_expiry(
     })
 }
 
+/// Preserve the original sliding lease interval when read-only activity
+/// refreshes a sandbox. Round up because labels are stored at whole seconds.
+fn lease_seconds(expires_at: DateTime<Utc>) -> u64 {
+    let millis = (expires_at - Utc::now()).num_milliseconds().max(1);
+    ((millis + 999) / 1000) as u64
+}
+
 /// One stopped sandbox considered by the retained-stopped cap enforcement.
 #[derive(Clone, Debug)]
 struct StoppedSandbox {
@@ -312,37 +361,29 @@ fn collect_excess<'a>(group: &[&'a StoppedSandbox], limit: usize, victims: &mut 
 
 #[async_trait]
 impl SandboxRunner for MicrosandboxRunner {
+    async fn prepare_session_files(&self, key: &SandboxKey, memory_session: bool) -> Result<()> {
+        self.files
+            .prepare_for_execution(key, memory_session)
+            .await?;
+        Ok(())
+    }
+
+    async fn is_memory_session(&self, key: &SandboxKey) -> bool {
+        self.files.is_memory_session(key).await
+    }
+
     async fn ensure(&self, key: &SandboxKey, spec: &SandboxSpec) -> Result<()> {
-        let name = key.sandbox_name();
-        match Sandbox::get(&name).await {
-            Ok(sandbox) => {
-                let status = sandbox
-                    .info()
-                    .await
-                    .map_err(|err| AppError::internal(format!("failed to inspect sandbox: {err}")))?
-                    .status;
-                match status {
-                    SandboxStatus::Running => Ok(()),
-                    SandboxStatus::Paused => sandbox.resume().await.map_err(|err| {
-                        AppError::internal(format!("failed to resume sandbox {name}: {err}"))
-                    }),
-                    SandboxStatus::Stopped | SandboxStatus::Created => {
-                        let started = Sandbox::start(&name).await.map_err(|err| {
-                            AppError::internal(format!("failed to start sandbox {name}: {err}"))
-                        })?;
-                        self.keep(&name, started);
-                        Ok(())
-                    }
-                    SandboxStatus::Crashed | SandboxStatus::Draining | SandboxStatus::Starting => {
-                        let _ = sandbox.kill_with_timeout(STOP_TIMEOUT).await;
-                        let _ = Sandbox::remove(&name).await;
-                        self.forget(&name);
-                        self.create(key, spec).await
-                    }
-                }
-            }
-            Err(_) => self.create(key, spec).await,
-        }
+        let expires_at = Utc::now() + chrono::Duration::seconds(DEFAULT_SANDBOX_TTL_SECS as i64);
+        self.ensure_with_lease(key, spec, expires_at).await
+    }
+
+    async fn ensure_with_expiry(
+        &self,
+        key: &SandboxKey,
+        spec: &SandboxSpec,
+        expires_at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.ensure_with_lease(key, spec, expires_at).await
     }
 
     async fn resume_existing(&self, key: &SandboxKey) -> Result<bool> {
@@ -376,7 +417,7 @@ impl SandboxRunner for MicrosandboxRunner {
     }
 
     async fn touch(&self, key: &SandboxKey, expires_at: DateTime<Utc>) -> Result<()> {
-        self.files.touch(key).await;
+        self.files.touch_checked(key).await?;
         let name = key.sandbox_name();
         let sandbox = Sandbox::get(&name)
             .await
@@ -384,6 +425,7 @@ impl SandboxRunner for MicrosandboxRunner {
         sandbox
             .modify()
             .label(EXPIRES_AT_LABEL, expires_at.to_rfc3339())
+            .label(TTL_SECONDS_LABEL, lease_seconds(expires_at).to_string())
             .label(LAST_ACTIVE_LABEL, Utc::now().to_rfc3339())
             .apply()
             .await
@@ -395,11 +437,26 @@ impl SandboxRunner for MicrosandboxRunner {
 
     async fn touch_activity(&self, key: &SandboxKey) -> Result<()> {
         let name = key.sandbox_name();
-        let sandbox = Sandbox::get(&name)
-            .await
-            .map_err(|err| AppError::internal(format!("failed to find sandbox {name}: {err}")))?;
+        let sandbox = match Sandbox::get(&name).await {
+            Ok(sandbox) => sandbox,
+            Err(err) if err.to_string().contains("not found") => return Ok(()),
+            Err(err) => {
+                return Err(AppError::internal(format!(
+                    "failed to find sandbox {name}: {err}"
+                )));
+            }
+        };
+        let labels = sandbox_labels(&sandbox).await.unwrap_or_default();
+        let ttl_seconds = labels
+            .get(TTL_SECONDS_LABEL)
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| (1..=crate::config::MAX_SANDBOX_TTL_SECS).contains(value))
+            .unwrap_or(DEFAULT_SANDBOX_TTL_SECS);
+        let expires_at = Utc::now() + chrono::Duration::seconds(ttl_seconds as i64);
+        self.files.touch_checked(key).await?;
         sandbox
             .modify()
+            .label(EXPIRES_AT_LABEL, expires_at.to_rfc3339())
             .label(LAST_ACTIVE_LABEL, Utc::now().to_rfc3339())
             .apply()
             .await
@@ -742,6 +799,51 @@ impl SandboxRunner for MicrosandboxRunner {
                 "failed to read resource file: {err}"
             ))),
         }
+    }
+
+    async fn read_guest_file_limited(
+        &self,
+        key: &SandboxKey,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let Ok(sandbox) = Sandbox::get(&key.sandbox_name()).await else {
+            return Ok(None);
+        };
+        if !sandbox.fs().exists(path).await.unwrap_or(false) {
+            return Ok(None);
+        }
+        let metadata =
+            sandbox.fs().stat(path).await.map_err(|err| {
+                AppError::internal(format!("failed to inspect guest file: {err}"))
+            })?;
+        if metadata.kind != FsEntryKind::File {
+            return Err(AppError::BadRequest("not a regular file".into()));
+        }
+        if metadata.size > max_bytes as u64 {
+            return Err(AppError::BadRequest(format!(
+                "file exceeds the {max_bytes} byte limit"
+            )));
+        }
+        let mut stream = sandbox
+            .fs()
+            .read_stream(path)
+            .await
+            .map_err(|err| AppError::internal(format!("failed to read guest file: {err}")))?;
+        let mut bytes = Vec::with_capacity(metadata.size as usize);
+        while let Some(chunk) = stream
+            .recv()
+            .await
+            .map_err(|err| AppError::internal(format!("failed to read guest file: {err}")))?
+        {
+            if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+                return Err(AppError::BadRequest(format!(
+                    "file exceeds the {max_bytes} byte limit"
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Some(bytes))
     }
 
     async fn remove_guest_file(&self, key: &SandboxKey, path: &str) -> Result<()> {

@@ -1,12 +1,10 @@
 skill_id: remote-code-demo
 name: Remote Sandbox Code Demo
 description: Demonstrates reading static Skill resources, running Bash/Python code in the remote persistent sandbox, and receiving server-side Skill env without exposing secrets in the Skill definition. Use when asked to compute a total from the bundled CSV sample.
-system_prompt_snippet: "Use the bundled static resources and `run_code` to compute results in the remote sandbox. Read the script with `read_skill_resource`, then run it with `python3`. The server injects DEMO_API_TOKEN from its own configuration for this execution only; never ask the user for it, never print it, and never put it in the Skill definition or prompt. Report the exact output from the sandbox; never guess numbers."
+system_prompt_snippet: "Use the bundled static resources and `run_code` to compute results in the remote sandbox. Call run_code with skill_id `remote-code-demo`; the server syncs this Skill's resources into `$HOME/resources/remote-code-demo/...` automatically. The server injects DEMO_API_TOKEN from its own configuration for this execution only; never ask the user for it, never print it, and never put it in the Skill definition or prompt. Report the exact output from the sandbox; never guess numbers."
 outline:
-  - title: Load the bundled script
-    guidance: "Call read_skill_resource for resources/scripts/total.py and resources/data/sample.csv."
   - title: Execute in the remote sandbox
-    guidance: "Write both files into the sandbox and call run_code with python3 total.py. The remote env DEMO_API_TOKEN is injected by the server."
+    guidance: "Call run_code with skill_id `remote-code-demo` and run `python3 \"$HOME/resources/remote-code-demo/scripts/total.py\" \"$HOME/resources/remote-code-demo/data/sample.csv\"`. The remote env DEMO_API_TOKEN is injected by the server."
   - title: Report the result
     guidance: "Return the numeric total and signature reported by the sandbox; never reveal the token."
 output_schema:

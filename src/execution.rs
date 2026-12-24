@@ -25,6 +25,32 @@ use crate::sandbox::{
 /// Total size of the environment variables injected into one execution.
 const MAX_ENV_TOTAL_BYTES: usize = 64 * 1024;
 
+/// Guest-side resource sync state. Older sandboxes store a flat
+/// `name -> sha256` map without `version`; those are upgraded on first sync.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct ResourceManifest {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    files: HashMap<String, String>,
+}
+
+fn parse_resource_manifest(bytes: &[u8]) -> ResourceManifest {
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(Value::Object(map)) if map.contains_key("version") || map.contains_key("files") => {
+            serde_json::from_value(Value::Object(map)).unwrap_or_default()
+        }
+        Ok(Value::Object(map)) => ResourceManifest {
+            version: None,
+            files: map
+                .into_iter()
+                .filter_map(|(name, value)| value.as_str().map(|sha256| (name, sha256.to_string())))
+                .collect(),
+        },
+        _ => ResourceManifest::default(),
+    }
+}
+
 #[derive(Clone)]
 pub struct ExecutionService {
     config: Arc<CoreConfig>,
@@ -188,34 +214,40 @@ impl ExecutionService {
     }
 
     /// Mirrors Skill static resources into the sandbox, deleting stale files.
+    /// Skips the whole sync when the persisted manifest already matches the
+    /// Skill's `updated_at`; legacy manifests without a version are diffed by
+    /// sha256 and upgraded in place.
     async fn sync_into_sandbox(
         &self,
         space_id: &str,
         skill_id: &str,
         key: &SandboxKey,
         spec: &SandboxSpec,
+        version: Option<String>,
     ) -> Result<()> {
-        let current = self.catalog.resources(space_id, skill_id).await?;
         let prefix = self.config.storage.resource_prefix.trim_matches('/');
         let guest_root = format!("{}/{}", spec.guest_home_dir.to_string_lossy(), prefix);
         let manifest_path = format!("{guest_root}/{skill_id}/.custos-resource-manifest.json");
-        let previous: HashMap<String, String> =
-            match self.runner.read_guest_file(key, &manifest_path).await? {
-                Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-                None => HashMap::new(),
-            };
+        let previous = match self.runner.read_guest_file(key, &manifest_path).await? {
+            Some(bytes) => parse_resource_manifest(&bytes),
+            None => ResourceManifest::default(),
+        };
+        if version.is_some() && previous.version == version {
+            return Ok(());
+        }
+        let current = self.catalog.resources(space_id, skill_id).await?;
         let wanted: HashMap<String, String> = current
             .iter()
             .map(|item| (item.name.clone(), item.sha256.clone()))
             .collect();
-        for (name, hash) in &previous {
+        for (name, hash) in &previous.files {
             if wanted.get(name) != Some(hash) {
                 let path = format!("{guest_root}/{skill_id}/{name}");
                 self.runner.remove_guest_file(key, &path).await?;
             }
         }
         for info in &current {
-            if previous.get(&info.name).map(String::as_str) == Some(info.sha256.as_str()) {
+            if previous.files.get(&info.name).map(String::as_str) == Some(info.sha256.as_str()) {
                 continue;
             }
             let Some(bytes) = self.blob.get(&info.blob_key).await? else {
@@ -227,7 +259,11 @@ impl ExecutionService {
             let path = format!("{guest_root}/{skill_id}/{}", info.name);
             self.runner.write_guest_file(key, &path, &bytes).await?;
         }
-        let manifest = serde_json::to_vec(&wanted).map_err(AppError::internal)?;
+        let manifest = serde_json::to_vec(&ResourceManifest {
+            version,
+            files: wanted,
+        })
+        .map_err(AppError::internal)?;
         self.runner
             .write_guest_file(key, &manifest_path, &manifest)
             .await?;
@@ -395,14 +431,16 @@ impl ExecutionService {
         }
         // An omitted skill id means general-purpose computation. A supplied one
         // must name a real Skill so resource sync has a target.
-        if let Some(skill_id) = skill_id
-            && self
+        let mut resource_version = None;
+        if let Some(skill_id) = skill_id {
+            let Some(info) = self
                 .catalog
                 .get_info(&client.skill_space_id, skill_id)
                 .await?
-                .is_none()
-        {
-            return Err(AppError::NotFound(crate::error::NOT_FOUND.to_string()));
+            else {
+                return Err(AppError::NotFound(crate::error::NOT_FOUND.to_string()));
+            };
+            resource_version = Some(info.updated_at.to_rfc3339());
         }
         let spec = self.resolve_spec(&client.skill_space_id).await?;
         // Env is space-wide: all active values are injected for every run,
@@ -498,8 +536,14 @@ impl ExecutionService {
                 .await?;
             self.runner.touch(&key, expires_at).await?;
             if let Some(skill_id) = skill_id {
-                self.sync_into_sandbox(&client.skill_space_id, skill_id, &key, &spec)
-                    .await?;
+                self.sync_into_sandbox(
+                    &client.skill_space_id,
+                    skill_id,
+                    &key,
+                    &spec,
+                    resource_version,
+                )
+                .await?;
             }
             self.runner.execute(request).await
         }
@@ -783,6 +827,27 @@ mod tests {
         let (text, truncated) = clamp_and_redact("a雪b".as_bytes(), 2, &[]);
         assert!(truncated);
         assert_eq!(text, "a");
+    }
+
+    #[test]
+    fn parses_versioned_and_legacy_resource_manifests() {
+        let versioned = parse_resource_manifest(
+            br#"{"version":"2026-12-24T00:00:00Z","files":{"a.py":"sha-a"}}"#,
+        );
+        assert_eq!(versioned.version.as_deref(), Some("2026-12-24T00:00:00Z"));
+        assert_eq!(
+            versioned.files.get("a.py").map(String::as_str),
+            Some("sha-a")
+        );
+
+        let legacy = parse_resource_manifest(br#"{"a.py":"sha-a","b.csv":"sha-b"}"#);
+        assert_eq!(legacy.version, None);
+        assert_eq!(legacy.files.len(), 2);
+        assert_eq!(legacy.files.get("b.csv").map(String::as_str), Some("sha-b"));
+
+        let broken = parse_resource_manifest(b"not json");
+        assert_eq!(broken.version, None);
+        assert!(broken.files.is_empty());
     }
 
     #[test]

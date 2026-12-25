@@ -5,7 +5,6 @@ edition = "2024"
 description = "Open-source Custos core: MCP tools, sandboxes, session files and execution"
 license = "Apache-2.0"
 repository = "https://github.com/wujunzhuo/custos-core"
-homepage = "https://github.com/wujunzhuo/custos-core"
 documentation = "https://docs.rs/custos-core"
 keywords = ["mcp", "sandbox", "skills", "agent"]
 categories = ["development-tools"]

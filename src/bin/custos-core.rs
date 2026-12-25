@@ -62,7 +62,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     spawn_reaper(core.clone());
 
     let app = Router::new()
-        .merge(custos_core::docs::router().with_state(()))
+        .merge(custos_core::docs::router_with(
+            custos_core::docs::GuideVars::from_standalone(&config),
+            custos_core::docs::GuideVars::new(),
+        ))
         .merge(
             router::routes_with_limits(&config.core.server)
                 .with_state(core)

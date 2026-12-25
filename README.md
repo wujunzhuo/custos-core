@@ -43,7 +43,7 @@ host
 
 ## Agent-facing docs
 
-See [docs/index.md](docs/index.md) for the guide set (conventions, role guides, integration).
+The agent-facing guides (conventions, role guides, operations) are served at `/docs` and rendered from the Rust templates in [`src/docs.rs`](src/docs.rs) using the active runtime configuration.
 
 ## Tests
 

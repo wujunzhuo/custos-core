@@ -52,9 +52,13 @@ pub fn routes_with_limits(server: &ServerConfig) -> Router<CoreState> {
 
 /// Convenience router with `CoreState` and core docs already supplied.
 pub fn router(state: CoreState) -> Router {
+    let docs = docs::router_with(
+        docs::GuideVars::from_core(&state.config),
+        docs::GuideVars::new(),
+    );
     routes_with_limits(&state.config.server)
         .with_state(state)
-        .merge(docs::router().with_state(()))
+        .merge(docs)
 }
 
 fn sandbox_file_key(

@@ -39,13 +39,47 @@ const LEGACY_INSTRUCTIONS: &str = "At the start of a new turn, or when the cache
 /// MCP-facing boundary: clients know `session_id` (including OpenCode's
 /// `_meta.ai.opencode/sessionID`). Custos internals use `sandbox_id`; this
 /// adapter is the only place the two names meet.
-fn sandbox_id_argument(arguments: &Value) -> Option<String> {
-    arguments
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
+/// Normalize a client-supplied `session_id` used to select a cached sandbox.
+pub(crate) fn clean_sandbox_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.chars().take(MAX_SANDBOX_ID_BYTES).collect())
+}
+
+fn sandbox_id_argument(arguments: &Value) -> Option<String> {
+    clean_sandbox_id(arguments.get("session_id").and_then(Value::as_str))
+}
+
+/// Shared execution path for MCP `run_code` and the direct REST `run_code` API.
+///
+/// Returns the serialized `ExecutionResult` with the internal `sandbox_id`
+/// renamed to `session_id`, matching the client-facing MCP contract.
+pub async fn execute_run_code(
+    state: &CoreState,
+    client: &ConsumerPrincipal,
+    skill_id: Option<&str>,
+    code: &str,
+    context: &RequestContext,
+    explicit_sandbox: Option<&str>,
+    ttl_seconds: Option<u64>,
+) -> crate::error::Result<Value> {
+    let result = state
+        .execution
+        .run_code(
+            client,
+            skill_id,
+            code,
+            context,
+            explicit_sandbox,
+            ttl_seconds,
+        )
+        .await?;
+    let mut value = serde_json::to_value(&result).unwrap_or(Value::Null);
+    if let Some(id) = value.get("sandbox_id").cloned() {
+        value["session_id"] = id;
+        value.as_object_mut().map(|map| map.remove("sandbox_id"));
+    }
+    Ok(value)
 }
 
 fn read_only_annotations() -> Value {
@@ -610,25 +644,26 @@ async fn call_tool(
             let ttl_seconds = arguments.get("ttl_seconds").and_then(Value::as_u64);
             // An omitted skill_id means general-purpose computation; a supplied
             // one is validated by the execution service and logged on failure.
-            match state
-                .execution
-                .run_code(
-                    client,
-                    (!skill_id.is_empty()).then_some(skill_id.as_str()),
-                    code,
-                    context,
-                    explicit_sandbox.as_deref(),
-                    ttl_seconds,
-                )
-                .await
+            match execute_run_code(
+                state,
+                client,
+                (!skill_id.is_empty()).then_some(skill_id.as_str()),
+                code,
+                context,
+                explicit_sandbox.as_deref(),
+                ttl_seconds,
+            )
+            .await
             {
-                Ok(result) => {
-                    let is_error = result.exit_code != 0 || result.timed_out;
-                    let mut value = serde_json::to_value(&result).unwrap_or(Value::Null);
-                    if let Some(id) = value.get("sandbox_id").cloned() {
-                        value["session_id"] = id;
-                        value.as_object_mut().map(|map| map.remove("sandbox_id"));
-                    }
+                Ok(value) => {
+                    let is_error = value
+                        .get("exit_code")
+                        .and_then(Value::as_i64)
+                        .is_none_or(|code| code != 0)
+                        || value
+                            .get("timed_out")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                     let mut response = success(value);
                     if is_error {
                         response["isError"] = json!(true);

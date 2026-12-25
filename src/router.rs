@@ -5,6 +5,7 @@
 
 use axum::Json;
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
@@ -13,9 +14,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::ServerConfig;
+use crate::context::RequestContext;
 use crate::docs;
-use crate::error::{AppError, NOT_FOUND, Result};
-use crate::mcp::{mcp_handler, mcp_handler_with_space};
+use crate::error::{AUTH_DENIED, AppError, NOT_FOUND, Result};
+use crate::mcp::{clean_sandbox_id, execute_run_code, mcp_handler, mcp_handler_with_space};
 use crate::ports::ConsumerPrincipal;
 use crate::sandbox::SandboxKey;
 use crate::sandbox_files::FILE_NOTICE;
@@ -48,6 +50,97 @@ pub fn routes_with_limits(server: &ServerConfig) -> Router<CoreState> {
                 .layer(DefaultBodyLimit::max(upload_limit))
                 .get(get_sandbox_file),
         )
+        .route(
+            "/api/space/{space_id}/run_code",
+            post(run_code).layer(DefaultBodyLimit::max(mcp_limit)),
+        )
+}
+
+/// REST body for the direct `run_code` endpoint. Mirrors the MCP `run_code`
+/// tool arguments: `session_id` selects a cached sandbox, `_meta` carries the
+/// same harness correlation fields and context envelope as MCP `_meta`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunCodeRequest {
+    code: String,
+    #[serde(default)]
+    skill_id: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    ttl_seconds: Option<u64>,
+    #[serde(default, rename = "_meta")]
+    meta: Option<Value>,
+}
+
+/// Direct REST execution route backed by the same `ExecutionService` and
+/// `execute_run_code` helper as MCP `tools/call`.
+async fn run_code(
+    State(state): State<CoreState>,
+    Extension(client): Extension<ConsumerPrincipal>,
+    Path(space_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if client.skill_space_id != space_id {
+        return AppError::Forbidden(AUTH_DENIED.into()).into_response();
+    }
+    let request: RunCodeRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            return AppError::BadRequest(format!("invalid run_code request: {err}"))
+                .into_response();
+        }
+    };
+    if request.meta.as_ref().is_some_and(|meta| !meta.is_object()) {
+        return AppError::BadRequest("_meta must be an object".into()).into_response();
+    }
+    let context = RequestContext::from_headers(&headers).with_mcp_meta(request.meta.as_ref());
+    let explicit_sandbox = clean_sandbox_id(request.session_id.as_deref());
+    let skill_id = request
+        .skill_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let started = std::time::Instant::now();
+    match execute_run_code(
+        &state,
+        &client,
+        skill_id,
+        &request.code,
+        &context,
+        explicit_sandbox.as_deref(),
+        request.ttl_seconds,
+    )
+    .await
+    {
+        Ok(data) => {
+            let is_error = data
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .is_none_or(|code| code != 0)
+                || data
+                    .get("timed_out")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            let duration_ms = started.elapsed().as_millis() as u64;
+            if is_error {
+                let execution_id = data.get("execution_id").and_then(|v| v.as_str());
+                let result_session_id = data.get("session_id").and_then(|v| v.as_str());
+                tracing::warn!(
+                    client_key_id = ?client.id,
+                    skill_space_id = %client.skill_space_id,
+                    skill_id = ?skill_id,
+                    ?execution_id,
+                    session_id = ?result_session_id,
+                    duration_ms,
+                    "direct run_code failed"
+                );
+            }
+            Json(json!({"ok": true, "data": data})).into_response()
+        }
+        Err(err) => err.into_response(),
+    }
 }
 
 /// Convenience router with `CoreState` and core docs already supplied.

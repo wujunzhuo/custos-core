@@ -17,6 +17,7 @@ cargo run --bin custos-core
 - `env` holds server-side Skill env values injected into each execution only (redacted best-effort from stdout/stderr and file reads). A Skill declares `required_env_var` while the value lives in server config; see `skills/remote-code-demo`.
 - Standalone mode does not persist execution audit logs. Library hosts may provide an `AuditSink` if they need that capability.
 - `CUSTOS_CONFIG=path/to/config.yaml` overrides the default config path. `/docs` is public; set `auth_token` when binding beyond loopback.
+- Besides MCP, the router exposes `POST /api/space/{space_id}/run_code` for direct execution with the same `ExecutionService`, identity injection, redaction and audit path; see the rendered `/docs` consumer guide for the request/response contract.
 
 ### Bundled demo skills (neutral, no customer data)
 

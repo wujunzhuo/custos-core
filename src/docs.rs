@@ -115,6 +115,10 @@ pub const CONSUMER: &str = r#"{{consumer_title}}
 
 {{consumer_session_files}}
 
+## Direct REST execution
+
+{{direct_run_code}}
+
 ## Verification and stop conditions
 
 {{consumer_verification}}
@@ -245,6 +249,12 @@ pub const SECTION_CONSUMER_SESSION_FILES: &str = r#"- `POST /api/space/{space_id
 
 pub const SECTION_CONSUMER_VERIFICATION: &str = "Verify `exit_code`, `timed_out`, `session_id`, `updated_at`, and delivered file paths. Stop when Skill selection is ambiguous, a path falls outside `uploads/`/`outputs/`, or a secret would be echoed or placed in a Skill file. Always remind the user that uploaded and generated files are temporary and must be backed up.";
 
+pub const SECTION_DIRECT_RUN_CODE: &str = r#"`POST /api/space/{space_id}/run_code` executes code directly without MCP JSON-RPC, using the same `ExecutionService`, identity injection, resource sync, redaction and audit path as the MCP `run_code` tool. The path space must match the credential's space.
+
+Request JSON: `code` (required self-contained Bash script), optional `skill_id`, `session_id` (selects/reuses a cached sandbox), `ttl_seconds` and `_meta` (harness `session_id`, `turn_id` and context envelope, with the same semantics as MCP `_meta`).
+
+Response is HTTP 200 with `{"ok":true,"data":{...}}` containing `execution_id`, `session_id`, `exit_code`, `timed_out`, `duration_ms`, `stdout`, `stderr` and `output_truncated`. A non-zero `exit_code` or `timed_out` still returns HTTP 200; check those fields rather than the status code. Authentication, space mismatch, malformed bodies and admission errors use the standard `{"ok":false,"msg":...}` error response."#;
+
 pub const SECTION_OPERATIONS: &str = r#"# Operations Guide
 
 Read [Conventions](conventions.md) first. This guide describes configuration, dynamic loading, env injection, operational tracing and lifecycle of the standalone service.
@@ -308,6 +318,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("section_mcp_tools", SECTION_MCP_TOOLS),
     ("consumer_session_files", SECTION_CONSUMER_SESSION_FILES),
     ("consumer_verification", SECTION_CONSUMER_VERIFICATION),
+    ("direct_run_code", SECTION_DIRECT_RUN_CODE),
     ("operations_body", SECTION_OPERATIONS),
 ];
 

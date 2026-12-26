@@ -100,7 +100,7 @@ pub fn service_name(service_url: &str) -> String {
 }
 
 /// Identifier-safe MCP server prefix derived from a domain. The final DNS
-/// label (TLD) is dropped, so `skill.vivgrid.com` yields `skill-vivgrid`.
+/// label (TLD) is dropped, so `skill.example.com` yields `skill-example`.
 /// Local hosts and IP addresses keep the internal `custos` prefix.
 pub fn server_prefix(service_url: &str) -> String {
     let host = public_host(service_url);
@@ -152,10 +152,10 @@ mod tests {
 
     #[test]
     fn derives_name_and_prefix_from_configured_domain() {
-        let url = "https://skill.vivgrid.com";
-        assert_eq!(public_host(url), "skill.vivgrid.com");
-        assert_eq!(service_name(url), "skill.vivgrid.com");
-        assert_eq!(server_prefix(url), "skill-vivgrid");
+        let url = "https://skill.example.com";
+        assert_eq!(public_host(url), "skill.example.com");
+        assert_eq!(service_name(url), "skill.example.com");
+        assert_eq!(server_prefix(url), "skill-example");
     }
 
     #[test]

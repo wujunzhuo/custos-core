@@ -193,9 +193,9 @@ mod tests {
 
     #[test]
     fn bundle_identity_is_space_scoped_and_length_bounded() {
-        let normal = BundleIdentity::new("VivGrid Ops", "0123456789abcdef", false, "custos");
-        assert_eq!(normal.server_name, "custos-vivgrid-ops");
-        assert_eq!(normal.key_env, "CUSTOS_MCP_KEY_VIVGRID_OPS");
+        let normal = BundleIdentity::new("Example Ops", "0123456789abcdef", false, "custos");
+        assert_eq!(normal.server_name, "custos-example-ops");
+        assert_eq!(normal.key_env, "CUSTOS_MCP_KEY_EXAMPLE_OPS");
         assert_eq!(normal.setup_file, "CUSTOS-SETUP.txt");
 
         let long = BundleIdentity::new(
@@ -207,19 +207,19 @@ mod tests {
         assert!(long.server_name.chars().count() <= 45);
         assert!(long.key_env.chars().count() <= 55);
 
-        let duplicate = BundleIdentity::new("VivGrid Ops", "0123456789abcdef", true, "custos");
-        assert_eq!(duplicate.server_name, "custos-vivgrid-ops-9f9f51");
-        assert_eq!(duplicate.key_env, "CUSTOS_MCP_KEY_VIVGRID_OPS_9F9F51");
+        let duplicate = BundleIdentity::new("Example Ops", "0123456789abcdef", true, "custos");
+        assert_eq!(duplicate.server_name, "custos-example-ops-9f9f51");
+        assert_eq!(duplicate.key_env, "CUSTOS_MCP_KEY_EXAMPLE_OPS_9F9F51");
         assert_ne!(normal.server_name, duplicate.server_name);
 
         let unicode = BundleIdentity::new("造 纸", "0123456789abcdef", false, "custos");
         assert_eq!(unicode.server_name, "custos-9f9f5111f7b27a78");
 
-        let domain = BundleIdentity::new("vivgrid", "0123456789abcdef", false, "skill-vivgrid");
-        assert_eq!(domain.server_name, "skill-vivgrid-vivgrid");
-        assert_eq!(domain.key_env, "SKILL_VIVGRID_MCP_KEY_VIVGRID");
-        assert_eq!(domain.setup_file, "SKILL-VIVGRID-SETUP.txt");
-        assert_eq!(domain.config_dir, "skill-vivgrid");
+        let domain = BundleIdentity::new("example", "0123456789abcdef", false, "skill-example");
+        assert_eq!(domain.server_name, "skill-example-example");
+        assert_eq!(domain.key_env, "SKILL_EXAMPLE_MCP_KEY_EXAMPLE");
+        assert_eq!(domain.setup_file, "SKILL-EXAMPLE-SETUP.txt");
+        assert_eq!(domain.config_dir, "skill-example");
 
         let first = BundleIdentity::new("ops", "01a234ec00017556b122d0efc184a11a", true, "custos");
         let second = BundleIdentity::new("ops", "01a234ec00027556b122d0efc184a11a", true, "custos");

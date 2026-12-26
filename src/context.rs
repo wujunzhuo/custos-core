@@ -7,7 +7,10 @@ use serde_json::Value;
 pub const MAX_SANDBOX_ID_BYTES: usize = 4096;
 
 /// Maximum serialized size of the deployment-supplied per-user context.
-pub const MAX_CONTEXT_BYTES: usize = 16 * 1024;
+/// Sized to cover a deployment's MCP `_meta.context` envelope (including
+/// signed tokens and forwarded opaque credentials) while leaving room for
+/// space env values under the execution service's total env budget.
+pub const MAX_CONTEXT_BYTES: usize = 32 * 1024;
 
 /// Request-scoped metadata attached to sandbox logs: sandbox ID plus harness
 /// correlation fields from MCP metadata, client IP and User-Agent from the
@@ -63,8 +66,7 @@ impl RequestContext {
         }
         if context.context.is_none() {
             context.context = meta
-                .get("vivgrid/context")
-                .or_else(|| meta.get("context"))
+                .get("context")
                 .filter(|value| !value.is_null())
                 .cloned()
                 .filter(|value| value.to_string().len() <= MAX_CONTEXT_BYTES);
@@ -130,13 +132,12 @@ mod tests {
     }
 
     #[test]
-    fn reads_namespaced_user_context() {
+    fn reads_user_context() {
         let context = RequestContext::default().with_mcp_meta(Some(&serde_json::json!({
-            "vivgrid/context": {"user_id": "u-1"}
+            "context": {"user_id": "u-1"}
         })));
         assert_eq!(context.context, Some(serde_json::json!({"user_id": "u-1"})));
 
-        // The legacy bare key is accepted as a fallback.
         let context =
             RequestContext::default().with_mcp_meta(Some(&serde_json::json!({"context": "raw"})));
         assert_eq!(context.context, Some(serde_json::json!("raw")));
@@ -146,7 +147,7 @@ mod tests {
     fn oversized_context_is_ignored() {
         let oversized = "x".repeat(MAX_CONTEXT_BYTES + 1);
         let context = RequestContext::default()
-            .with_mcp_meta(Some(&serde_json::json!({"vivgrid/context": oversized})));
+            .with_mcp_meta(Some(&serde_json::json!({"context": oversized})));
         assert!(context.context.is_none());
     }
 }

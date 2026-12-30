@@ -149,7 +149,7 @@ pub const SECTION_INDEX_GUIDES: &str = r#"- [Conventions](conventions.md) — re
 - [Skill Authoring Guide](skill-authoring.md) — Skill YAML schema, static resources, `required_env_var` and review rules.
 - [Consumer Guide](consumer.md) — MCP tool contracts, session files and backup requirements.
 - [Operations Guide](operations.md) — configuration file, dynamic reload, env injection and lifecycle."#;
-pub const SECTION_INDEX_ORIGIN: &str = "Infer the service origin from the guide URL or the deployment specified by the user. When `auth_token` or `service_token` is configured, requests to `/mcp` and session-file routes require `Authorization: Bearer <token>`; `/docs` is public. With `service_token`, requests also carry the fixed `{{service_user_header}}` header with the end-user subject. Do not print or commit tokens.";
+pub const SECTION_INDEX_ORIGIN: &str = "Infer the service origin from the guide URL or the deployment specified by the user. `auth_token` is required: requests to `/mcp` and session-file routes require `Authorization: Bearer <auth_token>`; `/docs` is public. Include the fixed `{{service_user_header}}` header with the end-user subject when acting for a user; without it the subject is the reserved anonymous value `.`. Do not print or commit tokens.";
 pub const SECTION_INDEX_VERIFICATION: &str = "Read Conventions before acting. Stop when configuration or Skill intent is unclear, a token cannot be verified, a secret would be placed in a Skill file or prompt, or any verification step fails.";
 
 pub const SECTION_CONVENTIONS_TITLE: &str = "# Conventions";
@@ -164,7 +164,7 @@ pub const SECTION_TERMINOLOGY: &str = r#"| Term | Meaning |
 | Skill | YAML-defined prompt, outline, output schema, static resources and `required_env_var` names |
 | `CUSTOS_CONTEXT` | Always injected envelope with server-derived `principal_id`, `client_type`, `subject`, `space`, and optional untrusted `data` |"#;
 pub const SECTION_RESOLVE_CREDENTIAL: &str = r#"1. Use the deployment origin specified by the user or inferred from the guide URL.
-2. If `auth_token` is configured, send `Authorization: Bearer <token>`. If `service_token` is configured, send `Authorization: Bearer <service_token>` plus the fixed `{{service_user_header}}` header carrying the end-user subject; the principal id is derived from `(space, service_key_id, subject)`. Never try another credential type on 401.
+2. Send `Authorization: Bearer <auth_token>` plus the fixed `{{service_user_header}}` header carrying the end-user subject when available; omitting that header uses the reserved anonymous subject `.`. The principal id is derived from `(space, subject)`. Never try another credential type on 401.
 3. Space path segments in `/mcp/{space_id}` and `/api/space/{space_id}/...` must equal the configured `skill_space_id`."#;
 pub const SECTION_CONVENTIONS_VERIFICATION: &str = r#"- `get_space_version`: non-empty version string; changes after Skill YAML or resource edits.
 - `get_skill_info`: check `updated_at`, prompt, outline, output schema, resources and `required_env_var`.
@@ -173,7 +173,7 @@ pub const SECTION_CONVENTIONS_VERIFICATION: &str = r#"- `get_space_version`: non
 pub const SECTION_CONVENTIONS_STOP: &str = r#"Stop and ask when:
 
 - the deployment origin or token is unclear;
-- a 401 persists after checking `auth_token` / `service_token` and the on-behalf-of header;
+- a 401 persists after checking `auth_token` and the on-behalf-of header;
 - a Skill requires a secret that is not configured in server `env`;
 - a request would place credentials in a Skill file, prompt or client config;
 - verification fails."#;
@@ -267,8 +267,8 @@ One YAML config file (`config.yaml`, or the path from `CUSTOS_CONFIG`) holds:
 |---|---|---|
 | `skill_space_id` | Single space scope injected into `CUSTOS_CONTEXT.space` and used for cache/session-file directories | `{{space}}` |
 | `skills_dir` | Directory of `skills/<skill_id>/skill.yaml` + `resources/` | `{{skills_dir}}` |
-| `auth_token` | Optional shared bearer token for local mode with a fixed principal; `/docs` is public | configured or unset |
-| `service_token`, `service_key_id` | Static service token with the fixed `{{service_user_header}}` header for per-subject principals; takes precedence over `auth_token` | configured or unset |
+| `auth_token` | Required static bearer token; `/docs` is public | configured (required) |
+| `{{service_user_header}}` request header | Optional end-user subject for per-subject principals; omitted means anonymous subject `.` | request header |
 | `env` | Server-side Skill env values injected into each execution only | count: {{env_count}} |
 | `profile` | Optional `cpus`, `memory_mib`, `timeout_secs` overrides | `{{profile_summary}}` |
 | `server`, `sandbox`, `storage`, `logging` | Listener, sandbox limits/lifecycle, local blobs and tracing | see below |

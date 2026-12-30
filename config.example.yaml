@@ -3,13 +3,10 @@
 
 skill_space_id: custos_team
 skills_dir: skills
-# Local mode: an optional shared bearer token with a fixed local principal.
-# auth_token: change-me
-# Per-subject mode: a static service token plus the fixed
-# `x-custos-on-behalf-of` header carrying the end-user subject. When set,
-# service_token takes precedence over auth_token.
-# service_token: change-me
-# service_key_id: local
+# Required static bearer token for /mcp and session-file routes.
+# Requests may carry `x-custos-on-behalf-of: <subject>` to derive a per-subject
+# principal; without that header the subject is the reserved anonymous value `.`.
+auth_token: change-me
 
 server:
   bind: "127.0.0.1:9070"

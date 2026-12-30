@@ -12,11 +12,11 @@ cargo run --bin custos-core
 ```
 
 - `skill_space_id` (default `custos_team`) is injected as the server-derived `CUSTOS_CONTEXT.space`.
-- Single YAML config file: `server`, `sandbox`, `storage`, `logging`, `env`, `profile`, `skills_dir`, optional `auth_token`, `skill_space_id`.
+- Single YAML config file: `server`, `sandbox`, `storage`, `logging`, `env`, `profile`, `skills_dir`, required `auth_token`, `skill_space_id`.
 - `skills/<skill_id>/skill.yaml` + `resources/` hold the Skill definitions and static files. **Dynamic reload**: changing a YAML file or resource is picked up on the next request and advances `get_space_version`; no restart.
 - `env` holds server-side Skill env values injected into each execution only (redacted best-effort from stdout/stderr and file reads). A Skill declares `required_env_var` while the value lives in server config; see `skills/remote-code-demo`.
 - Standalone mode does not persist execution audit logs. Library hosts may provide an `AuditSink` if they need that capability.
-- `CUSTOS_CONFIG=path/to/config.yaml` overrides the default config path. `/docs` is public; set `auth_token` when binding beyond loopback.
+- `CUSTOS_CONFIG=path/to/config.yaml` overrides the default config path. `/docs` is public; `auth_token` is required and protects all other routes. Include `x-custos-on-behalf-of: <subject>` for per-subject principals; without it the subject defaults to the anonymous sentinel `.`.
 - Besides MCP, the router exposes `POST /api/space/{space_id}/run_code` for direct execution with the same `ExecutionService`, identity injection, redaction and audit path; see the rendered `/docs` consumer guide for the request/response contract.
 
 ### Bundled demo skills (neutral, no customer data)

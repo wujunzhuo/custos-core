@@ -19,16 +19,9 @@ pub struct StandaloneConfig {
     pub skills_dir: PathBuf,
     /// Plain environment values injected into every sandbox execution.
     pub env: HashMap<String, String>,
-    /// Optional shared bearer token for local single-principal mode. When
-    /// unset, the service is expected to bind to loopback and is
-    /// unauthenticated.
-    pub auth_token: Option<String>,
-    /// Optional static service token. When set, requests must present this
-    /// bearer token together with the fixed `x-custos-on-behalf-of` header to
-    /// derive a per-subject principal.
-    pub service_token: Option<String>,
-    /// Stable key id included in per-subject principal derivation.
-    pub service_key_id: String,
+    /// Required static bearer token. Requests must present this token and may
+    /// carry `x-custos-on-behalf-of` to derive a per-subject principal.
+    pub auth_token: String,
     /// Optional sandbox runtime overrides.
     pub profile: SandboxOverrides,
     #[serde(flatten)]
@@ -41,9 +34,7 @@ impl Default for StandaloneConfig {
             skill_space_id: "custos_team".into(),
             skills_dir: PathBuf::from("skills"),
             env: HashMap::new(),
-            auth_token: None,
-            service_token: None,
-            service_key_id: "local".into(),
+            auth_token: String::new(),
             profile: SandboxOverrides::default(),
             core: CoreConfig::default(),
         }
@@ -58,6 +49,17 @@ impl StandaloneConfig {
                 path.display()
             ))
         })?;
+        if let Ok(serde_yaml::Value::Mapping(mapping)) =
+            serde_yaml::from_str::<serde_yaml::Value>(&raw)
+        {
+            for removed in ["service_token", "service_key_id"] {
+                if mapping.contains_key(removed) {
+                    return Err(AppError::BadRequest(format!(
+                        "deprecated config field `{removed}` was removed; configure `auth_token` only"
+                    )));
+                }
+            }
+        }
         let config: Self = serde_yaml::from_str(&raw).map_err(|err| {
             AppError::BadRequest(format!(
                 "failed to parse config file {}: {err}",
@@ -70,21 +72,9 @@ impl StandaloneConfig {
 
     pub fn validate(&self) -> Result<()> {
         self.core.validate()?;
-        if self
-            .service_token
-            .as_deref()
-            .is_some_and(|token| token.trim().is_empty())
-        {
+        if self.auth_token.trim().is_empty() {
             return Err(AppError::BadRequest(
-                "service_token must not be empty when set".into(),
-            ));
-        }
-        if self.service_key_id.trim().is_empty()
-            || self.service_key_id.len() > 128
-            || self.service_key_id.chars().any(char::is_control)
-        {
-            return Err(AppError::BadRequest(
-                "service_key_id must be a safe non-empty identifier".into(),
+                "auth_token is required and must not be empty".into(),
             ));
         }
         if self.skill_space_id.len() > 128 || !valid_skill_space_id(&self.skill_space_id) {
@@ -105,6 +95,7 @@ mod tests {
         for id in ["space-name_1", "custosTeam9"] {
             let config = StandaloneConfig {
                 skill_space_id: id.into(),
+                auth_token: "secret".into(),
                 ..StandaloneConfig::default()
             };
             assert!(config.validate().is_ok(), "id={id}");
@@ -112,9 +103,20 @@ mod tests {
         for id in ["", "two words", "space.name", "团队", "slash/name"] {
             let config = StandaloneConfig {
                 skill_space_id: id.into(),
+                auth_token: "secret".into(),
                 ..StandaloneConfig::default()
             };
             assert!(config.validate().is_err(), "id={id}");
         }
+    }
+
+    #[test]
+    fn auth_token_is_required() {
+        assert!(StandaloneConfig::default().validate().is_err());
+        let config = StandaloneConfig {
+            auth_token: "   ".into(),
+            ..StandaloneConfig::default()
+        };
+        assert!(config.validate().is_err());
     }
 }
